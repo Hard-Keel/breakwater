@@ -1,0 +1,23 @@
+{
+  "_about": "Factory-default sign-in details for common network equipment, used only to check whether a device still has them. One or two pairs per model, never a wordlist. The scanner logs in once, logs straight out and changes nothing; it never shows or stores the password.",
+  "_source": "Compiled from Daniel Miessler's SecLists default-password list (MIT licence, github.com/danielmiessler/SecLists) and each maker's own setup guide.",
+  "_license": "MIT",
+  "devices": [
+    { "vendor": "Hikvision", "match": ["hikvision", "dvrdvs", "webs"], "method": "basic", "paths": ["/", "/doc/page/login.asp"], "creds": [["admin", "12345"]] },
+    { "vendor": "Dahua", "match": ["dahua", "webservice"], "method": "basic", "paths": ["/"], "creds": [["admin", "admin"]] },
+    { "vendor": "Axis", "match": ["axis"], "method": "basic", "paths": ["/"], "creds": [["root", "pass"]] },
+    { "vendor": "HP printer", "match": ["hp http server", "jetdirect", "hp officejet", "hp laserjet"], "method": "basic", "paths": ["/hp/device/", "/"], "creds": [["admin", "admin"]] },
+    { "vendor": "Brother printer", "match": ["brother", "knc-", "debut"], "method": "basic", "paths": ["/"], "creds": [["admin", "initpass"]] },
+    { "vendor": "Canon printer", "match": ["canon", "imagerunner"], "method": "basic", "paths": ["/"], "creds": [["ADMIN", "canon"]] },
+    { "vendor": "Netgear", "match": ["netgear"], "method": "basic", "paths": ["/"], "creds": [["admin", "password"]] },
+    { "vendor": "Linksys", "match": ["linksys"], "method": "basic", "paths": ["/"], "creds": [["admin", "admin"]] },
+    { "vendor": "TP-Link", "match": ["tp-link", "tplink"], "method": "basic", "paths": ["/"], "creds": [["admin", "admin"]] },
+    { "vendor": "D-Link", "match": ["d-link", "dlink"], "method": "basic", "paths": ["/"], "creds": [["admin", ""]] },
+    { "vendor": "Zyxel", "match": ["zyxel"], "method": "basic", "paths": ["/"], "creds": [["admin", "1234"]] },
+    { "vendor": "Ubiquiti", "match": ["ubiquiti", "edgeos", "airos"], "method": "basic", "paths": ["/"], "creds": [["ubnt", "ubnt"]] },
+    { "vendor": "MikroTik", "match": ["mikrotik", "routeros"], "method": "basic", "paths": ["/"], "creds": [["admin", ""]] },
+    { "vendor": "Synology", "match": ["synology", "diskstation"], "method": "basic", "paths": ["/"], "creds": [["admin", ""]] },
+    { "vendor": "APC", "match": ["apc", "american power"], "method": "basic", "paths": ["/"], "creds": [["apc", "apc"]] },
+    { "vendor": "Generic admin", "control": true, "match": ["boa", "lighttpd", "goahead", "webs", "router", "camera", "ipcam"], "method": "basic", "paths": ["/"], "creds": [["admin", "admin"], ["admin", ""]] }
+  ]
+}
