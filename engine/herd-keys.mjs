@@ -6,7 +6,7 @@
 // TEST_BUILD copies also trust a test key, so the herd warnings can be tried on a laptop before the
 // server exists. Its private half is here on purpose: it protects nothing, and release builds set
 // TEST_BUILD to false, which removes it from the trusted list.
-export const TEST_BUILD = true;
+export const TEST_BUILD = false;
 
 export const HERD_KEYS = [];
 
