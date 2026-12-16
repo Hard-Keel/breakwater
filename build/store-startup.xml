@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: PolyForm-Shield-1.0.0 -->
+<!-- Copyright 2026 Hard Keel (https://hardkeel.com) -->
+<!-- The Store copy's start-at-sign-in entry. People switch it in Windows Settings, Apps, Startup. -->
+        <desktop:Extension Category="windows.startupTask" Executable="app\Breakwater.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="BreakwaterStartup" Enabled="true" DisplayName="Breakwater" />
+        </desktop:Extension>

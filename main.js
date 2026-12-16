@@ -27,23 +27,27 @@ import { habitTips, pickTip, laterUntil } from "./engine/habits.mjs";
 import { carryLogins, networkView } from "./engine/home.mjs";
 import { reportCard, addToHistory } from "./engine/report-card.mjs";
 import { setDiagFile, diag } from "./engine/diag.mjs";
-import { release } from "node:os";
+import { release, uptime } from "node:os";
 import { spawn } from "node:child_process";
 import { waysToFix, pageFor, fixScript, elevated, fixSaid, FIX_WAIT_MS } from "./engine/fixes.mjs";
 import { runPs } from "./engine/powershell.mjs";
 import { loadFeed, activeEntries, cleanMemory, dayOf, noteShown, noteAllowed, herdReport, herdHash } from "./engine/herd.mjs";
 import { herdSample, addToOutbox, signedFeed, testEntry } from "./engine/herd-run.mjs";
 import { trustedKeys, requirePq, TEST_BUILD, TEST_KEY } from "./engine/herd-keys.mjs";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // The report address isn't live yet, so test builds send nothing. Turn on once breakwater.hardkeel.com/v1/report answers.
 const REPORTS_LIVE = false;
 const SITE = "https://hardkeel.com";
 const SITE_PAGES = { home: "/", breakwater: "/breakwater/" };
-const START_HIDDEN = process.argv.includes("--hidden");
+// The Microsoft Store copy runs as a packaged app: Windows owns its startup entry and its notification id.
+const STORE = Boolean(process.windowsStore);
+// Windows starts the Store copy at sign-in with no arguments, so a start within a few minutes of boot,
+// once Breakwater has been set up, counts as the quiet start in the tray.
+const START_HIDDEN = process.argv.includes("--hidden") || (STORE && uptime() < 240 && existsSync(join(app.getPath("userData"), "settings.json")));
 
-app.setAppUserModelId("com.hardkeel.breakwater");
+if (!STORE) app.setAppUserModelId("com.hardkeel.breakwater");
 app.setName("Breakwater");
 
 const file = (name) => join(app.getPath("userData"), name);
@@ -495,6 +499,8 @@ function trayMenu() {
 function applyLoginItem() {
   // Only an installed copy registers itself; a copy run from source would register the bare runtime.
   if (!app.isPackaged || process.platform === "darwin") return;
+  // The Store copy's startup entry is declared in its package; people turn it on or off in Windows' Startup apps.
+  if (STORE) return;
   app.setLoginItemSettings({ openAtLogin: settings.startWithWindows, args: ["--hidden"] });
 }
 
@@ -592,7 +598,7 @@ ipcMain.handle("settings:set", (_e, name, value) => {
   if (!Object.hasOwn(DEFAULT_SETTINGS, name) || typeof value !== "boolean") return false;
   settings = cleanSettings({ ...settings, [name]: value });
   writeJson(file("settings.json"), settings);
-  if (name === "startWithWindows") applyLoginItem();
+  if (name === "startWithWindows") { if (STORE) shell.openExternal("ms-settings:startupapps"); else applyLoginItem(); }
   if (name === "herd" && lastSample) { try { herdCheck(lastSample); } catch {} }
   refresh();
   return true;

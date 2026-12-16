@@ -1,0 +1,26 @@
+# Builds the Microsoft Store package. The Store signs it on submission; this copy stays on the Actions run
+# for 3 days and is never published from here. Runs by hand, and on pushes to store-* branches.
+name: Store package
+on:
+  workflow_dispatch:
+  push:
+    branches: ["store-*"]
+permissions:
+  contents: read
+jobs:
+  store:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:store
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-package
+          retention-days: 3
+          path: dist/*.appx
+          if-no-files-found: error

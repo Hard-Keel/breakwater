@@ -13,7 +13,8 @@
   },
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis --x64 --publish never"
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "dist:store": "electron-builder --win appx --x64 --publish never"
   },
   "dependencies": {
     "@hardkeel/quantum-scan": "0.8.0"
@@ -79,6 +80,20 @@
       "uninstallerSidebar": "build/installer-sidebar.bmp",
       "installerHeader": "build/installer-header.bmp"
     },
-    "publish": []
+    "publish": [],
+    "appx": {
+      "identityName": "HardKeel.Breakwater",
+      "publisher": "CN=1746F1DC-8BA4-4825-8690-DD09F01823E8",
+      "publisherDisplayName": "Hard Keel",
+      "displayName": "Breakwater",
+      "applicationId": "Breakwater",
+      "backgroundColor": "#0a0e12",
+      "languages": [
+        "en-US"
+      ],
+      "showNameOnTiles": false,
+      "customExtensionsPath": "build/store-startup.xml",
+      "artifactName": "Breakwater-${version}-store.${ext}"
+    }
   }
 }
