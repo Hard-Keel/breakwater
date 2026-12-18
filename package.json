@@ -1,7 +1,7 @@
 {
   "name": "hardkeel-breakwater",
   "productName": "Breakwater",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Breakwater by Hard Keel: a plain-English privacy and security check for this computer and your home network.",
   "homepage": "https://breakwater.hardkeel.com",
@@ -16,7 +16,8 @@
     "dist:win": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
-    "@hardkeel/quantum-scan": "0.8.0"
+    "@hardkeel/quantum-scan": "0.8.0",
+    "@noble/post-quantum": "0.8.0"
   },
   "main": "main.js",
   "devDependencies": {
@@ -66,6 +67,7 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
+      "artifactName": "Breakwater.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": false,

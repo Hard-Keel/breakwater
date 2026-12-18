@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   herd: true,
   // One tip at a time about everyday habits. Worked out here, never shared.
   habitTips: true,
+  // Download and install new versions signed by Hard Keel, while Breakwater sits idle in the tray.
+  autoUpdate: true,
 });
 
 /** Settings with every unknown or wrong-typed value dropped and the defaults filled in. */

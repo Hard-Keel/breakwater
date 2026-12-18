@@ -34,19 +34,30 @@ import { runPs } from "./engine/powershell.mjs";
 import { loadFeed, activeEntries, cleanMemory, dayOf, noteShown, noteAllowed, herdReport, herdHash } from "./engine/herd.mjs";
 import { herdSample, addToOutbox, signedFeed, testEntry } from "./engine/herd-run.mjs";
 import { trustedKeys, requirePq, TEST_BUILD, TEST_KEY } from "./engine/herd-keys.mjs";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { createUpdater, installArgs } from "./engine/updater.mjs";
+import { RELEASE_KEYS } from "./engine/release-keys.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // The report address isn't live yet, so test builds send nothing. Turn on once breakwater.hardkeel.com/v1/report answers.
 const REPORTS_LIVE = false;
 const SITE = "https://hardkeel.com";
 const SITE_PAGES = { home: "/", breakwater: "/breakwater/" };
-const START_HIDDEN = process.argv.includes("--hidden");
 
 app.setAppUserModelId("com.hardkeel.breakwater");
 app.setName("Breakwater");
 
 const file = (name) => join(app.getPath("userData"), name);
+const START_HIDDEN = process.argv.includes("--hidden") || relaunchedHidden();
+/** After an update installed from the tray, the new copy starts quietly in the tray too. The note is used once. */
+function relaunchedHidden() {
+  const f = file(join("updates", "relaunch.json"));
+  try {
+    const j = JSON.parse(readFileSync(f, "utf8"));
+    rmSync(f, { force: true });
+    return Array.isArray(j.args) && j.args.includes("--hidden") && Date.now() - j.at < 15 * 60_000;
+  } catch { return false; }
+}
 // A plain log of what ran and what failed, for when something doesn't load. Stays on this computer.
 setDiagFile(file("diagnostics.txt"));
 diag("start", `Breakwater ${APP_VERSION} on ${process.platform} ${release()} (${process.arch}), Electron ${process.versions.electron}, ${app.isPackaged ? "installed copy" : "from source"}`);
@@ -67,6 +78,7 @@ let grades = readJson(file("grades.json"), []); // the report card over time; st
 let running = false, testLogins = false, skipNetwork = false, runStartedAt = null, scanAreas = {}, scanWithNetwork = false, lastError = "", lastChanges = currentChanges(readJson(file("changes.json"), null));
 let quitting = false;
 let win = null, popup = null, tray = null;
+let updater = null; // automatic updates, set up below
 // The listening watch: runs all the time on Windows. Its log stays on this computer.
 const LOG_KEEP = 300;
 let watch = { on: false, at: null, live: [], findings: [] };
@@ -138,6 +150,7 @@ function status({ limit } = {}) {
       test: herd.test ? { name: herd.test.program?.name || null, signed: herd.test.program?.signature === "Valid", level: herd.test.level || null, address: !!herd.test.address } : null,
       outbox: (readJson(herdFile("outbox.json"), []) || []).length, asksToday: herdMemory.days[dayOf()] || 0 },
     ...s, running, runStartedAt, progress: running ? overallProgress(scanAreas, scanWithNetwork) : null, error: lastError, version: APP_VERSION,
+    update: updater ? updater.state() : null,
     finishedAt: last?.finishedAt || null,
     report, good: last?.good || [], skipped: plainSkipped(last?.skipped),
     defender: last?.defender || null,
@@ -593,6 +606,7 @@ ipcMain.handle("settings:set", (_e, name, value) => {
   settings = cleanSettings({ ...settings, [name]: value });
   writeJson(file("settings.json"), settings);
   if (name === "startWithWindows") applyLoginItem();
+  if (name === "autoUpdate" && updater) { updater.setAuto(value); if (value) updater.check(); }
   if (name === "herd" && lastSample) { try { herdCheck(lastSample); } catch {} }
   refresh();
   return true;
@@ -750,12 +764,52 @@ ipcMain.handle("journal:set", (_e, name, patch) => {
 ipcMain.handle("log:open", () => { diag("app", "the log was opened from Settings"); shell.showItemInFolder(file("diagnostics.txt")); return true; });
 ipcMain.handle("app:quit", () => { quitting = true; app.quit(); return true; });
 
+// ---------- automatic updates ----------
+// Installed copies only (engine/updater.mjs). Once a day Breakwater reads one small signed file from Hard
+// Keel's downloads on GitHub. With automatic updates on, the default, it downloads a newer installer and
+// checks it against that file. It installs silently when nobody is using it: no scan running, no window
+// or question open. Then it comes back quietly in the tray. Quitting with an update waiting installs it too.
+// Turned off, Settings only says that a newer version is out.
+updater = app.isPackaged && process.platform === "win32" && !process.windowsStore ? createUpdater({
+  product: "breakwater",
+  current: APP_VERSION,
+  keys: RELEASE_KEYS,
+  dir: file("updates"),
+  fetchImpl: fetch,
+  auto: () => settings.autoUpdate,
+  onChange: () => refresh(),
+  log: (line) => diag("update", line),
+}) : null;
+let installing = false;
+function runInstaller({ relaunch }) {
+  if (installing || !updater) return false;
+  const path = updater.installer();
+  if (!path) return false;
+  installing = true;
+  try {
+    if (relaunch) writeFileSync(file(join("updates", "relaunch.json")), JSON.stringify({ args: ["--hidden"], at: Date.now() }));
+    spawn(path, installArgs({ relaunch }), { detached: true, stdio: "ignore" }).unref();
+    diag("update", `installing ${updater.state().ready}`);
+    return true;
+  } catch (e) {
+    installing = false;
+    diag("update", `couldn't start the installer: ${e?.message || e}`);
+    return false;
+  }
+}
+const showing = (w) => w && !w.isDestroyed() && w.isVisible();
+function installIfIdle() {
+  if (installing || quitting || running || herd.showing || showing(win) || showing(popup) || showing(herdWin)) return;
+  if (runInstaller({ relaunch: true })) { quitting = true; app.quit(); }
+}
+
 // ---------- start ----------
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => showMain());
   app.on("before-quit", () => { quitting = true; });
+  app.on("will-quit", () => { runInstaller({ relaunch: false }); });
   app.on("window-all-closed", () => { /* keep running in the tray */ });
   app.whenReady().then(() => {
     tray = new Tray(icon("yellow"));
@@ -767,5 +821,10 @@ else {
     if (!START_HIDDEN) showMain();
     setTimeout(maybeCheck, START_HIDDEN ? 60_000 : 3_000);
     setInterval(maybeCheck, 30 * 60_000);
+    if (updater) {
+      setTimeout(() => updater.check(), START_HIDDEN ? 5 * 60_000 : 90_000);
+      setInterval(() => updater.check(), 24 * 3_600_000);
+      setInterval(installIfIdle, 10 * 60_000);
+    }
   });
 }

@@ -15,6 +15,7 @@ const SETTINGS = [
   ["habitTips", "Tips about everyday habits", "One small tip at a time. Worked out on this computer and never shared."],
   ["homeNetwork", "Check my home network too", "Only for a network that's yours. Breakwater looks and changes nothing."],
   ["factoryPasswords", "Test my devices' factory passwords", "Scans try each maker's factory password once on devices with a sign-in box. Nothing on them changes."],
+  ["autoUpdate", "Install updates automatically", "Only versions signed by Hard Keel, while Breakwater sits in the tray. Left off, it tells you when one is out."],
 ];
 
 // Three places to go. Settings sits behind the gear, and the hacked walk-through is a button just above it on every page.
@@ -363,6 +364,15 @@ function defenderRow(s) {
     facts: d.rows.map((r) => [r.label, r.on === true ? "On" : r.on === false ? (soft(r) ? "Off · optional" : "Off") : "Can't tell"]) };
 }
 
+/** What the updater found, in one line under the settings. Nothing when this copy is up to date. */
+function updateLine(s) {
+  const u = s.update;
+  if (!u?.available) return null;
+  if (u.auto && u.ready) return el("div", { class: "offtips" }, el("span", { class: "note", text: `Breakwater ${u.ready} is ready. It installs the next time Breakwater is idle in the tray.` }));
+  return el("div", { class: "offtips" }, el("span", { class: "note", text: `Breakwater ${u.available} is out.` }),
+    el("button", { class: "btn small quiet", text: "Get it from hardkeel.com", onclick: () => bw.site("breakwater") }));
+}
+
 function settings(s) {
   const box = (id, label, help, checked, onchange) => el("div", { class: "set" },
     el("input", { type: "checkbox", id, checked, onchange }),
@@ -373,6 +383,7 @@ function settings(s) {
       box("set-share", "Share anonymous threat data with Hard Keel",
         s.sharing.live ? "The attacker's details, never anything that points to you." : "The attacker's details, never anything that points to you. Test copy: nothing is sent yet.",
         s.sharing.share, (e) => bw.sharing({ share: e.target.checked }))),
+    updateLine(s),
     s.habits?.off?.length ? el("div", { class: "offtips" }, el("span", { class: "note", text: `You turned off ${s.habits.off.length === 1 ? "one tip" : `${s.habits.off.length} tips`}.` }),
       el("button", { class: "btn small quiet", text: s.habits.off.length === 1 ? "Bring it back" : "Bring them back", onclick: () => bw.journal("habits", { back: "all" }) })) : null,
     el("div", { class: "offtips" }, el("span", { class: "note", text: "If something doesn't load, Breakwater's log says why. It stays on this computer." }),
