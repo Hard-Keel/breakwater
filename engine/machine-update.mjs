@@ -51,9 +51,10 @@ export function updatesDir(product, execPath, env = process.env) {
 }
 
 // ---------- the note the task leaves for the app ----------
-// status.json: { state: "current" | "ready" | "installing" | "error", version, at }. Anyone may read it;
+// status.json: { state: "current" | "waiting" | "ready" | "installing" | "error", version, at }. Anyone may read it;
 // only the task can write it. It holds nothing but a state and a version number.
-const STATES = new Set(["current", "ready", "installing", "error"]);
+// "waiting": the update is downloaded and checked, and the task is waiting for the app to close.
+const STATES = new Set(["current", "waiting", "ready", "installing", "error"]);
 export function readStatus(dir) {
   try {
     const j = JSON.parse(readFileSync(win32.join(dir, "status.json"), "utf8"));
@@ -179,6 +180,7 @@ export async function runSystemUpdate({
   // Install only once nobody has the app open. The app starts this task when it's idle and then closes,
   // so wait a little for it to go; otherwise leave the update ready for next time.
   const until = now() + waitMs;
+  writeStatus(dir, "waiting", release.version);
   while (await appOpen(exeNames, exec, env)) {
     if (now() >= until) { writeStatus(dir, "ready", release.version); say(`${release.version} is ready; the app is open`); return "ready"; }
     await sleep(2_000);
@@ -201,6 +203,20 @@ export function taskEnabled(product, execSync = execFileSync, env = process.env)
     const out = String(execSync(win32.join(sys(env), "schtasks.exe"), ["/Query", "/TN", taskName(product), "/FO", "CSV", "/NH"], { windowsHide: true, timeout: 15_000 }));
     return !/"Disabled"/i.test(out);
   } catch { return null; }
+}
+
+/**
+ * With automatic updates off the task is turned off, and only an administrator can start it. "Update now"
+ * then turns it on just long enough to start one run, and off again; a run already started carries on.
+ */
+export function runOnceScript(product) {
+  const name = `${PRODUCTS[product]} update`;
+  const t = `-TaskPath '\\Hard Keel\\' -TaskName '${name}' -ErrorAction Stop`;
+  return [
+    `Enable-ScheduledTask ${t} | Out-Null`,
+    `try { Start-ScheduledTask ${t}; Start-Sleep -Seconds 3 } finally { Disable-ScheduledTask ${t} | Out-Null }`,
+    "exit 0",
+  ].join("\n");
 }
 
 /** A PowerShell line that turns the task on or off. Run it with administrator rights. */
@@ -283,6 +299,29 @@ export function createMachineUpdater({
     log(`asked the update task to install ${st.ready}`);
     return true;
   }
+  /** The task's note about a version newer than this one, or null. */
+  function progress() {
+    const s = dir ? readStatus(dir) : null;
+    return s && s.version && isNewer(s.version, current) ? s : null;
+  }
+  /**
+   * "Update now": starts one run of the task, which downloads and checks the update and then waits for
+   * the app to close. With automatic updates off that takes administrator approval (runOnceScript).
+   * Returns "started", "declined" (said no in Windows' prompt) or "failed".
+   */
+  async function startNow(runElevated) {
+    readTask();
+    if (st.auto) {
+      try {
+        execSync(win32.join(sys(env), "schtasks.exe"), ["/Run", "/TN", taskName(product)], { windowsHide: true, timeout: 15_000 });
+        log("update now: started the update task");
+        return "started";
+      } catch (e) { log(`update now: couldn't start the update task: ${e?.message || e}`); return "failed"; }
+    }
+    const code = await runElevated(runOnceScript(product));
+    log(`update now: one run of the update task ended with ${code}`);
+    return code === 0 ? "started" : code === 5 ? "declined" : "failed";
+  }
   /** Turning automatic updates on or off turns the task on or off, which needs administrator rights. */
   async function setAuto(on, runElevated) {
     const code = await runElevated(setTaskScript(product, on === true));
@@ -291,7 +330,32 @@ export function createMachineUpdater({
     return code;
   }
   readTask();
-  return { check, refresh, requestInstall, setAuto, state: view, machine: true };
+  return { check, refresh, requestInstall, setAuto, progress, startNow, state: view, machine: true };
+}
+
+// ---------- "Update now" ----------
+/**
+ * What the app does when someone presses "Update now" in a copy for the whole computer. Starts the task,
+ * then watches its note until the update is downloaded, checked and waiting for the app to close.
+ * Resolves with { close: version } when the app should close now (the task installs it and a helper
+ * reopens the app), or { said } when it can't go ahead. Nothing is installed while the app is open.
+ */
+export async function updateNow(updater, { runElevated, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, timeoutMs = 10 * 60_000, name = "the app" }) {
+  const v = updater.state();
+  if (v.auto && v.ready) return { close: v.ready, ready: true };
+  const from = now();
+  const started = await updater.startNow(runElevated);
+  if (started === "declined") return { said: "You said no in Windows' prompt, so nothing changed." };
+  if (started !== "started") return { said: `Windows didn't start the update. ${name} will try again later.` };
+  const fresh = (p) => p && p.at && Date.parse(p.at) >= from - 2_000;
+  while (now() - from < timeoutMs) {
+    await sleep(1_500);
+    const p = updater.progress();
+    // "installing" means the task found the app closed already (or never saw it open): close anyway.
+    if (fresh(p) && (p.state === "waiting" || p.state === "ready" || p.state === "installing")) return { close: p.version, ready: p.state === "ready" };
+    if (fresh(p) && p.state === "error") return { said: `The update didn't download. ${name} will try again later.` };
+  }
+  return { said: `The update is taking a while. ${name} will finish it later.` };
 }
 
 // ---------- moving a copy for one person to Program Files ----------

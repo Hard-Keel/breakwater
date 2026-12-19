@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("breakwater", {
   journal: (name, patch) => ipcRenderer.invoke("journal:set", String(name), JSON.parse(JSON.stringify(patch || {}))),
   openLog: () => ipcRenderer.invoke("log:open"),
   move: () => ipcRenderer.invoke("update:move"),
+  updateNow: () => ipcRenderer.invoke("update:now"),
   quit: () => ipcRenderer.invoke("app:quit"),
   herdCurrent: () => ipcRenderer.invoke("herd:current"),
   herdAnswer: (choice) => ipcRenderer.invoke("herd:answer", ["stop", "allow", "ok"].includes(choice) ? choice : "ok"),

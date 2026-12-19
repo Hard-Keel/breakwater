@@ -199,7 +199,7 @@ export function installArgs({ relaunch = false } = {}) {
  * state(): { auto, checking, available: version|null, ready: version|null, path, release, error }.
  */
 export function createUpdater({ product, current, keys, dir, fetchImpl, auto, url = manifestUrl(product), onChange = () => {}, log = () => {} }) {
-  const st = { auto: auto(), checking: false, available: null, ready: null, path: null, release: null, error: "" };
+  const st = { auto: auto(), checking: false, available: null, ready: null, path: null, release: null, error: "", now: false };
   const changed = () => { try { onChange(view()); } catch {} };
   const view = () => ({ auto: st.auto, checking: st.checking, available: st.available, ready: st.ready, error: st.error });
   async function check() {
@@ -232,9 +232,26 @@ export function createUpdater({ product, current, keys, dir, fetchImpl, auto, ur
     }
     return view();
   }
+  /**
+   * "Update now": downloads and checks the newer version even with automatic updates off, so the app
+   * can install it straight away. Resolves with the version, or null.
+   */
+  async function fetchNow() {
+    if (!st.release) await check();
+    if (!st.release) return null;
+    if (st.ready && st.path && fileMatches(st.path, st.release)) { st.now = true; return st.ready; }
+    try {
+      st.path = await downloadInstaller(fetchImpl, st.release, dir);
+      st.ready = st.release.version;
+      st.now = true;
+      tidy(dir, installerName(st.release));
+      log(`update now: ${st.ready} downloaded and checked`);
+      return st.ready;
+    } catch (e) { log(`update now: download failed: ${e?.message || e}`); return null; } finally { changed(); }
+  }
   /** The installer to run now, checked once more, or null. */
   function installer() {
-    if (!st.auto || !st.ready || !st.path || !st.release) return null;
+    if ((!st.auto && !st.now) || !st.ready || !st.path || !st.release) return null;
     if (!fileMatches(st.path, st.release)) { st.ready = null; st.path = null; changed(); return null; }
     return st.path;
   }
@@ -244,5 +261,5 @@ export function createUpdater({ product, current, keys, dir, fetchImpl, auto, ur
     changed();
     return view();
   }
-  return { check, installer, setAuto, state: view };
+  return { check, installer, fetchNow, setAuto, state: view };
 }

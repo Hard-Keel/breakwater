@@ -371,9 +371,13 @@ function updateLine(s) {
     el("button", { class: "btn small quiet", text: "Move to Program Files", onclick: async () => { const r = await bw.move(); state.said = r?.said || null; draw(); } }),
     state.said ? el("p", { class: "said", text: state.said }) : null);
   if (!u?.available) return null;
-  if (u.auto && u.ready) return el("div", { class: "offtips" }, el("span", { class: "note", text: `Breakwater ${u.ready} is ready. It installs the next time Breakwater is idle in the tray.` }));
-  return el("div", { class: "offtips" }, el("span", { class: "note", text: `Breakwater ${u.available} is out.` }),
-    el("button", { class: "btn small quiet", text: "Get it from hardkeel.com", onclick: () => bw.site("breakwater") }));
+  const v = (u.auto && u.ready) || u.available;
+  return el("div", { class: "offtips" }, el("span", { class: "note", text: state.updateSaid || `Breakwater ${v} is ready to install. Breakwater closes and opens again by itself.` }),
+    state.updateSaid ? null : el("button", { class: "btn small", text: "Update now", onclick: async () => {
+      state.updateSaid = "Getting the update ready. Breakwater closes once it's downloaded and checked."; draw();
+      const r = await bw.updateNow().catch(() => null);
+      state.updateSaid = r?.said || null; draw();
+    } }));
 }
 
 function settings(s) {

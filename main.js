@@ -37,7 +37,7 @@ import { sendTurn, afterSend, firstSendDelayMs, HERD_SEND_LIVE, SEND_EVERY_MINUT
 import { trustedKeys, requirePq, TEST_BUILD, TEST_KEY } from "./engine/herd-keys.mjs";
 import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { createUpdater, installArgs } from "./engine/updater.mjs";
-import { isMachineCopy, createMachineUpdater, createMover, moveScript, machineExePath, startRelaunchHelper, elevatedRun } from "./engine/machine-update.mjs";
+import { isMachineCopy, createMachineUpdater, createMover, moveScript, machineExePath, startRelaunchHelper, elevatedRun, updateNow } from "./engine/machine-update.mjs";
 import { RELEASE_KEYS } from "./engine/release-keys.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -872,6 +872,41 @@ function runElevated(script) {
     c.on("exit", (n) => done(n));
   });
 }
+/**
+ * "Update now": installs the newer version straight away and reopens Breakwater. In Program Files the
+ * system task downloads, checks and installs it (with automatic updates off, starting the task takes
+ * administrator approval once). Breakwater closes only once the update is downloaded and checked, so a
+ * failed download leaves it running as it was.
+ */
+let updatingNow = false;
+ipcMain.handle("update:now", async () => {
+  if (!updater || installing || updatingNow || running) return running ? { said: "A check is running. Update once it's done." } : null;
+  updatingNow = true;
+  try {
+    if (MACHINE) {
+      const r = await updateNow(updater, { runElevated: elevatedRun, name: "Breakwater" });
+      diag("update", `update now: ${JSON.stringify(r)}`);
+      if (!r.close) return { said: r.said };
+      if (r.ready) { if (!updater.requestInstall({ relaunch: true, args: [] })) return { said: "Windows didn't start the update. Breakwater will try again later." }; }
+      else startRelaunchHelper(process.execPath, r.close, []);
+      installing = true;
+      setTimeout(() => { quitting = true; app.quit(); }, 800);
+      return { said: `Installing ${r.close}. Breakwater closes now and opens again by itself in a minute or two.` };
+    }
+    const v = await updater.fetchNow();
+    const path = v && updater.installer();
+    if (!path) return { said: "The update didn't download. Breakwater will try again later." };
+    installing = true;
+    try {
+      const c = spawn(path, installArgs({ relaunch: true }), { detached: true, stdio: "ignore" });
+      c.on("error", (e) => diag("update", `couldn't start the installer: ${e?.message || e}`));
+      c.unref();
+    } catch { installing = false; return { said: "Windows didn't start the update. Breakwater will try again later." }; }
+    diag("update", `update now: installing ${v}`);
+    setTimeout(() => { quitting = true; app.quit(); }, 800);
+    return { said: `Installing ${v}. Breakwater closes now and opens again by itself in a minute or two.` };
+  } finally { updatingNow = false; }
+});
 /** Moves an older copy for one person to Program Files: the new installer asks for approval, then replaces this copy. */
 ipcMain.handle("update:move", async () => {
   const path = mover?.installer();
