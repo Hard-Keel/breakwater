@@ -16,7 +16,9 @@ export const FORMAT = "hk-release-1";
 // The signed fields, in the order they're signed. Anything else in the file is ignored.
 export const FIELDS = ["format", "product", "channel", "version", "url", "size", "sha256", "released"];
 /** Where every signed file lives: one fixed pre-release in the public downloads repo, never "latest". */
-export const manifestUrl = (product) => `https://github.com/Hard-Keel/downloads/releases/download/updates/${product}-windows.json`;
+// "windows" is a copy installed for one person; "windows-machine" one installed for the whole computer.
+export const manifestUrl = (product, channel = "windows") => `https://github.com/Hard-Keel/downloads/releases/download/updates/${product}-${channel}.json`;
+export const CHANNELS = Object.freeze(["windows", "windows-machine"]);
 const INSTALLER_PATH = "/Hard-Keel/downloads/releases/download/";
 const MAX_INSTALLER = 400 * 1024 * 1024;
 const MAX_MANIFEST = 65_291;
@@ -61,13 +63,14 @@ export function allowedHop(raw) {
 
 /**
  * Is this signed file a release this app may install? Returns { ok: true, release } or { ok: false, why }.
- * keys: the release keys built into the app. current: the running version.
+ * keys: the release keys built into the app. current: the running version. channel: which kind of copy.
  */
-export function checkManifest(m, { product, current, keys, now = Date.now() }) {
+export function checkManifest(m, { product, current, keys, channel = "windows", now = Date.now() }) {
   const fail = (why) => ({ ok: false, why });
   if (!Array.isArray(keys) || !keys.length) return fail("no-keys");
   if (!m || typeof m !== "object" || m.format !== FORMAT) return fail("format");
-  if (m.product !== product || m.channel !== "windows") return fail("product");
+  if (!CHANNELS.includes(channel)) return fail("product");
+  if (m.product !== product || m.channel !== channel) return fail("product");
   if (typeof m.version !== "string" || !VERSION_RE.test(m.version)) return fail("version");
   if (!allowedInstallerUrl(m.url)) return fail("url");
   if (!Number.isSafeInteger(m.size) || m.size < 1 || m.size > MAX_INSTALLER) return fail("size");

@@ -36,6 +36,7 @@ import { herdSample, addToOutbox, signedFeed, testEntry } from "./engine/herd-ru
 import { trustedKeys, requirePq, TEST_BUILD, TEST_KEY } from "./engine/herd-keys.mjs";
 import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { createUpdater, installArgs } from "./engine/updater.mjs";
+import { isMachineCopy, createMachineUpdater, createMover, moveScript, machineExePath, startRelaunchHelper, elevatedRun } from "./engine/machine-update.mjs";
 import { RELEASE_KEYS } from "./engine/release-keys.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -150,7 +151,7 @@ function status({ limit } = {}) {
       test: herd.test ? { name: herd.test.program?.name || null, signed: herd.test.program?.signature === "Valid", level: herd.test.level || null, address: !!herd.test.address } : null,
       outbox: (readJson(herdFile("outbox.json"), []) || []).length, asksToday: herdMemory.days[dayOf()] || 0 },
     ...s, running, runStartedAt, progress: running ? overallProgress(scanAreas, scanWithNetwork) : null, error: lastError, version: APP_VERSION,
-    update: updater ? updater.state() : null,
+    update: updater ? { ...updater.state(), ...(mover ? mover.state() : {}) } : null,
     finishedAt: last?.finishedAt || null,
     report, good: last?.good || [], skipped: plainSkipped(last?.skipped),
     defender: last?.defender || null,
@@ -606,7 +607,17 @@ ipcMain.handle("settings:set", (_e, name, value) => {
   settings = cleanSettings({ ...settings, [name]: value });
   writeJson(file("settings.json"), settings);
   if (name === "startWithWindows") applyLoginItem();
-  if (name === "autoUpdate" && updater) { updater.setAuto(value); if (value) updater.check(); }
+  if (name === "autoUpdate" && updater) {
+    if (MACHINE) {
+      // The system task does the updating, so turning it on or off needs administrator approval.
+      updater.setAuto(value, runElevated).then(() => {
+        settings = cleanSettings({ ...settings, autoUpdate: updater.state().auto });
+        writeJson(file("settings.json"), settings);
+        if (settings.autoUpdate) updater.check();
+        refresh();
+      });
+    } else { updater.setAuto(value); if (value) updater.check(); }
+  }
   if (name === "herd" && lastSample) { try { herdCheck(lastSample); } catch {} }
   refresh();
   return true;
@@ -765,30 +776,60 @@ ipcMain.handle("log:open", () => { diag("app", "the log was opened from Settings
 ipcMain.handle("app:quit", () => { quitting = true; app.quit(); return true; });
 
 // ---------- automatic updates ----------
-// Installed copies only (engine/updater.mjs). Once a day Breakwater reads one small signed file from Hard
-// Keel's downloads on GitHub. With automatic updates on, the default, it downloads a newer installer and
-// checks it against that file. It installs silently when nobody is using it: no scan running, no window
-// or question open. Then it comes back quietly in the tray. Quitting with an update waiting installs it too.
+// Installed copies only (engine/updater.mjs, engine/machine-update.mjs). Once a day Breakwater reads one
+// small signed file from Hard Keel's downloads on GitHub, and only a release signed by Hard Keel's key
+// counts. It installs silently when nobody is using it: no scan running, no window or question open.
+// Then it comes back quietly in the tray. Quitting with an update waiting installs it too.
 // Turned off, Settings only says that a newer version is out.
-updater = app.isPackaged && process.platform === "win32" && !process.windowsStore ? createUpdater({
+// - Installed for the whole computer (Program Files\Hard Keel\Breakwater): the system update task
+//   downloads, checks and installs. Breakwater only starts the task when it's idle, then closes.
+//   Turning updates off or on turns that task off or on, which asks for administrator approval.
+// - Installed for one person (an older copy): it updates itself as before, and offers once to move to
+//   Program Files, which needs administrator approval.
+const MACHINE = app.isPackaged && process.platform === "win32" && !process.windowsStore && isMachineCopy(process.execPath);
+updater = !(app.isPackaged && process.platform === "win32" && !process.windowsStore) ? null
+  : MACHINE ? createMachineUpdater({
+    product: "breakwater",
+    current: APP_VERSION,
+    keys: RELEASE_KEYS,
+    execPath: process.execPath,
+    onChange: () => refresh(),
+    log: (line) => diag("update", line),
+  }) : createUpdater({
+    product: "breakwater",
+    current: APP_VERSION,
+    keys: RELEASE_KEYS,
+    dir: file("updates"),
+    fetchImpl: fetch,
+    auto: () => settings.autoUpdate,
+    onChange: () => refresh(),
+    log: (line) => diag("update", line),
+  });
+const mover = updater && !MACHINE ? createMover({
   product: "breakwater",
-  current: APP_VERSION,
   keys: RELEASE_KEYS,
-  dir: file("updates"),
-  fetchImpl: fetch,
-  auto: () => settings.autoUpdate,
+  dir: file(join("updates", "machine")),
   onChange: () => refresh(),
   log: (line) => diag("update", line),
 }) : null;
+if (MACHINE && updater) settings = cleanSettings({ ...settings, autoUpdate: updater.state().auto });
 let installing = false;
 function runInstaller({ relaunch }) {
   if (installing || !updater) return false;
+  if (MACHINE) {
+    if (!updater.requestInstall({ relaunch, args: ["--hidden"] })) return false;
+    installing = true;
+    diag("update", `the update task is installing ${updater.state().ready}`);
+    return true;
+  }
   const path = updater.installer();
   if (!path) return false;
   installing = true;
   try {
     if (relaunch) writeFileSync(file(join("updates", "relaunch.json")), JSON.stringify({ args: ["--hidden"], at: Date.now() }));
-    spawn(path, installArgs({ relaunch }), { detached: true, stdio: "ignore" }).unref();
+    const c = spawn(path, installArgs({ relaunch }), { detached: true, stdio: "ignore" });
+    c.on("error", (e) => diag("update", `couldn't start the installer: ${e?.message || e}`));
+    c.unref();
     diag("update", `installing ${updater.state().ready}`);
     return true;
   } catch (e) {
@@ -797,6 +838,29 @@ function runInstaller({ relaunch }) {
     return false;
   }
 }
+/** Runs a PowerShell script with Windows' administrator prompt. Resolves with its exit code; 5 is "said no". */
+function runElevated(script) {
+  return new Promise((done) => {
+    const c = runPs(elevated(script), { what: "update", quietExit: true });
+    c.on("error", () => done(-1));
+    c.on("exit", (n) => done(n));
+  });
+}
+/** Moves an older copy for one person to Program Files: the new installer asks for approval, then replaces this copy. */
+ipcMain.handle("update:move", async () => {
+  const path = mover?.installer();
+  const exe = machineExePath("breakwater", "Breakwater.exe");
+  const script = path && exe && moveScript(path, exe);
+  if (!script) return { said: "The new installer isn't ready yet. Breakwater will try again later." };
+  // The new installer closes this copy as it removes it, so a small helper reopens Breakwater afterwards.
+  startRelaunchHelper(exe, mover.state().move, []);
+  const code = await elevatedRun(script);
+  diag("update", `move to Program Files ended with ${code}`);
+  if (code === 5) return { said: "You said no in Windows' prompt, so nothing changed." };
+  if (code !== 0) return { said: "Windows didn't finish the move. Try again, or get Breakwater from hardkeel.com." };
+  setTimeout(() => { quitting = true; app.quit(); }, 500);
+  return { said: "Breakwater is now installed in Program Files. It opens again in a moment." };
+});
 const showing = (w) => w && !w.isDestroyed() && w.isVisible();
 function installIfIdle() {
   if (installing || quitting || running || herd.showing || showing(win) || showing(popup) || showing(herdWin)) return;
@@ -824,7 +888,8 @@ else {
     if (updater) {
       setTimeout(() => updater.check(), START_HIDDEN ? 5 * 60_000 : 90_000);
       setInterval(() => updater.check(), 24 * 3_600_000);
-      setInterval(installIfIdle, 10 * 60_000);
+      setInterval(() => { if (MACHINE) updater.refresh(); installIfIdle(); }, 10 * 60_000);
+      if (mover) { setTimeout(() => mover.check(), START_HIDDEN ? 6 * 60_000 : 2 * 60_000); setInterval(() => mover.check(), 24 * 3_600_000); }
     }
   });
 }

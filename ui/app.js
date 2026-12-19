@@ -367,6 +367,9 @@ function defenderRow(s) {
 /** What the updater found, in one line under the settings. Nothing when this copy is up to date. */
 function updateLine(s) {
   const u = s.update;
+  if (u?.move) return el("div", { class: "offtips" }, el("span", { class: "note", text: "Breakwater now installs for everyone on this computer, in Program Files, and keeps itself up to date from there. Moving takes administrator approval once. Your settings stay." }),
+    el("button", { class: "btn small quiet", text: "Move to Program Files", onclick: async () => { const r = await bw.move(); state.said = r?.said || null; draw(); } }),
+    state.said ? el("p", { class: "said", text: state.said }) : null);
   if (!u?.available) return null;
   if (u.auto && u.ready) return el("div", { class: "offtips" }, el("span", { class: "note", text: `Breakwater ${u.ready} is ready. It installs the next time Breakwater is idle in the tray.` }));
   return el("div", { class: "offtips" }, el("span", { class: "note", text: `Breakwater ${u.available} is out.` }),

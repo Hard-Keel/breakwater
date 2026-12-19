@@ -1,7 +1,7 @@
 {
   "name": "hardkeel-breakwater",
   "productName": "Breakwater",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Breakwater by Hard Keel: a plain-English privacy and security check for this computer and your home network.",
   "homepage": "https://breakwater.hardkeel.com",
@@ -13,13 +13,14 @@
   },
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis --x64 --publish never"
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "dist:win:one-person": "electron-builder --win nsis --x64 --publish never -c.nsis.perMachine=false -c.nsis.artifactName=Breakwater-for-one-person.exe -c.nsis.menuCategory=false"
   },
   "dependencies": {
     "@hardkeel/quantum-scan": "0.8.0",
     "@noble/post-quantum": "0.8.0"
   },
-  "main": "main.js",
+  "main": "start.mjs",
   "devDependencies": {
     "electron": "^38.0.0",
     "electron-builder": "^26.0.0"
@@ -37,6 +38,7 @@
       "buildResources": "build"
     },
     "files": [
+      "start.mjs",
       "main.js",
       "preload.cjs",
       "package.json",
@@ -59,6 +61,10 @@
       {
         "from": "NOTICE",
         "to": "NOTICE"
+      },
+      {
+        "from": "build/update-task.ps1",
+        "to": "update-task.ps1"
       }
     ],
     "artifactName": "Breakwater-${version}-${os}.${ext}",
@@ -69,12 +75,15 @@
     "nsis": {
       "artifactName": "Breakwater.${ext}",
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "runAfterFinish": true,
+      "include": "build/installer.nsh",
+      "menuCategory": "Hard Keel",
       "shortcutName": "Breakwater",
+      "uninstallDisplayName": "Hard Keel | Breakwater",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerSidebar": "build/installer-sidebar.bmp",
