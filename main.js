@@ -33,6 +33,7 @@ import { waysToFix, pageFor, fixScript, elevated, fixSaid, FIX_WAIT_MS } from ".
 import { runPs } from "./engine/powershell.mjs";
 import { loadFeed, activeEntries, cleanMemory, dayOf, noteShown, noteAllowed, herdReport, herdHash } from "./engine/herd.mjs";
 import { herdSample, addToOutbox, signedFeed, testEntry } from "./engine/herd-run.mjs";
+import { sendTurn, afterSend, firstSendDelayMs, HERD_SEND_LIVE, SEND_EVERY_MINUTES } from "./engine/herd-client.mjs";
 import { trustedKeys, requirePq, TEST_BUILD, TEST_KEY } from "./engine/herd-keys.mjs";
 import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { createUpdater, installArgs } from "./engine/updater.mjs";
@@ -40,8 +41,8 @@ import { isMachineCopy, createMachineUpdater, createMover, moveScript, machineEx
 import { RELEASE_KEYS } from "./engine/release-keys.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// The report address isn't live yet, so test builds send nothing. Turn on once breakwater.hardkeel.com/v1/report answers.
-const REPORTS_LIVE = false;
+// Check reports go to Hard Keel's herd server (herd.hardkeel.com/v1/report), only while sharing is on.
+const REPORTS_LIVE = true;
 const SITE = "https://hardkeel.com";
 const SITE_PAGES = { home: "/", breakwater: "/breakwater/" };
 
@@ -250,7 +251,12 @@ async function runCheck() {
     if (settings.notify) announce(c.alerts.filter((a) => a.light));
     const share = sharing().share;
     for (const f of result.findings) explain(f);
-    if (REPORTS_LIVE && share) sendReport(buildReport(result, { appVersion: APP_VERSION, os: process.platform, programs: [...threatSeen.values()] }), { share });
+    if (REPORTS_LIVE && share) {
+      const { installId } = sharing();
+      sendReport(buildReport(result, { appVersion: APP_VERSION, os: process.platform, programs: [...threatSeen.values()] }), { share, installId, countPath: file("sharing-sends.json") })
+        .then((r) => { if (!r.sent && r.reason !== "today's reports are sent") diag("sharing", `the check report wasn't sent: ${r.reason || "the server said no"}`); })
+        .catch(() => {});
+    }
     threatSeen.clear();
   } catch (e) {
     lastError = "The scan didn't finish. Breakwater will try again later.";
@@ -361,8 +367,25 @@ function herdCheck(sample) {
 
 function keepReports(reports) {
   if (!sharing().share) return; // sharing off: nothing is kept to send
-  // The herd server doesn't exist yet, so these stay here. Nothing is sent.
+  // Kept here; herdSend() sends them a few times a day at most.
   writeJson(herdFile("outbox.json"), addToOutbox(readJson(herdFile("outbox.json"), []), reports));
+}
+
+/**
+ * Sends the herd outbox when a send is due: at most 3 times a day, 6 or more hours apart, only while
+ * sharing is on. A failure waits quietly for the next turn. The herd list itself is not downloaded here.
+ */
+let herdSending = false;
+async function herdSend() {
+  if (!HERD_SEND_LIVE || herdSending) return;
+  herdSending = true;
+  try {
+    const r = await sendTurn({ state: readJson(herdFile("send.json"), {}), outbox: readJson(herdFile("outbox.json"), []), share: sharing().share });
+    writeJson(herdFile("send.json"), r.state);
+    if (r.sent) { writeJson(herdFile("outbox.json"), afterSend(readJson(herdFile("outbox.json"), []), r.sentReports)); diag("herd", `sent ${r.sent} herd report${r.sent === 1 ? "" : "s"}`); }
+  } catch (e) {
+    diag("herd", `herd sending stopped: ${e?.message || e}`);
+  } finally { herdSending = false; }
 }
 
 const saveHerdMemory = () => writeJson(herdFile("memory.json"), herdMemory);
@@ -405,6 +428,7 @@ function startListening() {
     startWatch(onSample);
   } catch (e) { diag("error", `the listening watch didn't start: ${e?.stack || e}`); }
   try { loadHerd(); setInterval(loadHerd, 15 * 60 * 1000).unref?.(); } catch (e) { diag("herd", `the herd list didn't load: ${e?.stack || e}`); }
+  if (HERD_SEND_LIVE) { setTimeout(herdSend, firstSendDelayMs()).unref?.(); setInterval(herdSend, SEND_EVERY_MINUTES * 60_000).unref?.(); }
 }
 
 function maybeCheck() {
@@ -626,7 +650,9 @@ ipcMain.handle("sharing:set", (_e, patch) => {
   const s = sharing();
   if (typeof patch?.share === "boolean") s.share = patch.share;
   if (patch?.firstRunSeen === true) s.firstRunSeen = true;
-  saveSharing(file("sharing.json"), s); refresh();
+  saveSharing(file("sharing.json"), s);
+  if (s.share === false) rmSync(herdFile("outbox.json"), { force: true }); // sharing off: what was waiting to go is dropped
+  refresh();
   return true;
 });
 ipcMain.handle("window:open", () => { showMain(); return true; });

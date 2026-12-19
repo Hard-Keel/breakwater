@@ -7,6 +7,7 @@
 import { runPs } from "./powershell.mjs";
 import { diag } from "./diag.mjs";
 import { defaultBrowserKey } from "./browsers.mjs";
+import { isPublic } from "./listening.mjs";
 
 // ---------- the one read ----------
 
@@ -63,6 +64,19 @@ Flush 'defender'
 try { $o.av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct | ForEach-Object { [ordered]@{ name = [string]$_.displayName; state = [int64]$_.productState } }) } catch {}
 Flush 'av'
 $o.rdp = [ordered]@{ deny = (Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections'); nla = (Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' 'UserAuthentication') }
+# Remote Desktop sign-ins in the last two weeks, with the address they came from. Read only to tell sign-ins from
+# the home network or a VPN apart from ones from the open internet; the addresses stay on this computer.
+try {
+  $o.rdpSignIns = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 25; StartTime = (Get-Date).AddDays(-14) } -MaxEvents 200 -ErrorAction Stop | ForEach-Object {
+    $x = [xml]$_.ToXml(); [ordered]@{ at = $_.TimeCreated.ToUniversalTime().ToString('o'); from = [string]$x.Event.UserData.EventXML.Address }
+  } | Where-Object { $_.from -match '^[0-9a-fA-F:.]+$' })
+} catch {}
+# Failed sign-ins in the last day, counted by where they came from. Windows lets only administrators read this,
+# so on most computers it is simply skipped.
+try {
+  $fail = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = (Get-Date).AddHours(-24) } -MaxEvents 2000 -ErrorAction Stop)
+  $o.failedSignIns = [ordered]@{ count = $fail.Count; from = @($fail | ForEach-Object { @(([xml]$_.ToXml()).Event.EventData.Data | Where-Object { $_.Name -eq 'IpAddress' } | ForEach-Object { [string]$_.'#text' }) } | Where-Object { $_ -match '^[0-9a-fA-F:.]+$' } | Group-Object | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { [ordered]@{ ip = $_.Name; count = $_.Count } }) }
+} catch {}
 $o.remoteAssistance = (Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance' 'fAllowToGetHelp')
 try { $o.smb1 = [ordered]@{ client = [string](Get-CimInstance Win32_SystemDriver -Filter "Name='mrxsmb10'").State; server = [string](Get-CimInstance Win32_SystemDriver -Filter "Name='srv'").State } } catch {}
 $o.uac = [ordered]@{ lua = (Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA'); consent = (Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin') }
@@ -95,7 +109,44 @@ try {
   $o.apps = @(Get-ItemProperty $keys | Where-Object DisplayName | ForEach-Object { [string]$_.DisplayName } | Sort-Object -Unique | Select-Object -First 800)
 } catch {}
 Flush 'apps'
-try { $o.roots = @(Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root | ForEach-Object { [ordered]@{ subject = [string]$_.Subject; issuer = [string]$_.Issuer; user = ([string]$_.PSParentPath -match 'CurrentUser'); thumb = [string]$_.Thumbprint; added = $(try { $_.NotBefore.ToUniversalTime().ToString('o') } catch { '' }) } }) } catch {}
+# Microsoft's own list of trusted certificates, as Windows last fetched it: signed by Microsoft and kept in the
+# registry. A certificate on it that Windows added by itself is no sign of anything. Only the list's fingerprints
+# are read; if it is missing or its signature doesn't hold, every new certificate is treated as unknown.
+$msRoots = New-Object 'System.Collections.Generic.HashSet[string]'
+$o.computer = [string]$env:COMPUTERNAME
+$o.msRootList = 0
+try {
+  $enc = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\AutoUpdate' -Name EncodedCtl -ErrorAction Stop).EncodedCtl
+  Add-Type -AssemblyName System.Security
+  $cms = New-Object System.Security.Cryptography.Pkcs.SignedCms
+  $cms.Decode([byte[]]$enc)
+  $cms.CheckSignature($true)
+  $signer = $cms.SignerInfos[0].Certificate
+  $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+  $chain.ChainPolicy.RevocationMode = 'NoCheck'
+  $chain.ChainPolicy.VerificationFlags = 'IgnoreNotTimeValid'
+  [void]$chain.Build($signer)
+  $top = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Thumbprint
+  if ($top -in 'CDD4EEAE6000AC7F40C3802C171E30148030C072', '8F43288AD272F3103B6FB1428485EA3014C0BCFE', '3B1EFD3A66EA28B16697394703A72CA340A05BD5', 'A43489159A520F0D93D032CCAF37E7FE20A8B419') {
+    $b = $cms.ContentInfo.Content
+    for ($i = 0; $i -lt $b.Length - 21; $i++) { if ($b[$i] -eq 4 -and $b[$i + 1] -eq 20) { [void]$msRoots.Add([BitConverter]::ToString($b, $i + 2, 20).Replace('-', '')) } }
+    $o.msRootList = $msRoots.Count
+  }
+} catch {}
+try {
+  $lm = @{}; Get-ChildItem Cert:\LocalMachine\Root | ForEach-Object { $lm[[string]$_.Thumbprint] = 1 }
+  $seen = @{}
+  $o.roots = @(@(Get-ChildItem Cert:\LocalMachine\Root) + @(Get-ChildItem Cert:\CurrentUser\Root) | ForEach-Object {
+    $t = [string]$_.Thumbprint
+    if (-not $seen.ContainsKey($t)) {
+      $seen[$t] = 1
+      $bits = 0; try { $bits = [int]$_.PublicKey.Key.KeySize } catch { try { $bits = [int]$_.PublicKey.GetECDsaPublicKey().KeySize } catch {} }
+      [ordered]@{ subject = [string]$_.Subject; issuer = [string]$_.Issuer; user = -not $lm.ContainsKey($t); thumb = $t; ms = $msRoots.Contains($t)
+        added = $(try { $_.NotBefore.ToUniversalTime().ToString('o') } catch { '' }); until = $(try { $_.NotAfter.ToUniversalTime().ToString('o') } catch { '' })
+        key = [bool]$_.HasPrivateKey; sig = [string]$_.SignatureAlgorithm.FriendlyName; alg = [string]$_.PublicKey.Oid.FriendlyName; bits = $bits }
+    }
+  })
+} catch {}
 Flush 'roots'
 try { $o.wlan = (netsh wlan show interfaces) -join "` + "`" + String.raw`n" } catch {}
 Flush 'wlan'
@@ -128,14 +179,14 @@ try {
   foreach ($k in $runKeys) { $p = Get-ItemProperty $k; if ($p) { foreach ($n in $p.PSObject.Properties) { if ($n.Name -notlike 'PS*') { $st += [ordered]@{ source = 'run'; name = [string]$n.Name; command = [string]$n.Value } } } } }
   $sh = New-Object -ComObject WScript.Shell
   foreach ($d in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) { if ($d) { Get-ChildItem -LiteralPath $d -File | Where-Object Name -ne 'desktop.ini' | ForEach-Object { $c = $_.FullName; if ($_.Extension -eq '.lnk') { try { $l = $sh.CreateShortcut($_.FullName); $c = ('"' + $l.TargetPath + '" ' + $l.Arguments).Trim() } catch {} }; $st += [ordered]@{ source = 'folder'; name = [string]$_.BaseName; command = [string]$c } } } }
-  Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\Microsoft\*' -and ($_.Triggers | Where-Object { $_.CimClass.CimClassName -in 'MSFT_TaskLogonTrigger', 'MSFT_TaskBootTrigger' }) } | Select-Object -First 40 | ForEach-Object { $tn = [string]$_.TaskName; foreach ($a in $_.Actions) { if ($a.Execute) { $st += [ordered]@{ source = 'task'; name = $tn; command = ('"' + $a.Execute + '" ' + $a.Arguments).Trim() } } } }
+  Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\Microsoft\*' -and ($_.Triggers | Where-Object { $_.CimClass.CimClassName -in 'MSFT_TaskLogonTrigger', 'MSFT_TaskBootTrigger' }) } | Select-Object -First 40 | ForEach-Object { $tn = [string]$_.TaskName; $tf = [string]$_.TaskPath; foreach ($a in $_.Actions) { if ($a.Execute) { $st += [ordered]@{ source = 'task'; name = $tn; folder = $tf; command = ('"' + $a.Execute + '" ' + $a.Arguments).Trim() } } } }
   $o.startup = @($st | Select-Object -First 80 | ForEach-Object {
     $cmd = [Environment]::ExpandEnvironmentVariables([string]$_.command)
     $path = if ($cmd -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($cmd -match '^\s*(\S+?\.(exe|bat|cmd|vbs|js|ps1|scr|com))(\s|$)') { $Matches[1] } else { ($cmd.Trim() -split '\s+')[0] }
     if ($path -match 'rundll32(\.exe)?$' -and $cmd -match 'rundll32(\.exe)?"?\s+"?([^",]+)') { $path = $Matches[2].Trim() }
     $sig = $null; $signer = ''
     if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { $s = Get-AuthenticodeSignature -LiteralPath $path; $sig = [string]$s.Status; if ($s.SignerCertificate) { $signer = [string]$s.SignerCertificate.Subject } }
-    [ordered]@{ source = $_.source; name = $_.name; command = [string]$_.command; path = [string]$path; signature = $sig; signer = $signer }
+    [ordered]@{ source = $_.source; name = $_.name; folder = [string]$_.folder; command = [string]$_.command; path = [string]$path; signature = $sig; signer = $signer }
   })
 } catch {}
 Flush 'startup'
@@ -390,6 +441,62 @@ export function normalizeIp(ip) {
   return parts.map(Number).join(".");
 }
 
+// Certificates Windows itself puts in the trusted list that Microsoft's update list doesn't carry.
+const WINDOWS_OWN_ROOTS = new Set([
+  "7F88CD7223F3C813818C994614A89C99FA3B5247", // Microsoft Authenticode(tm) Root Authority
+  "245C97DF7514E7CF2DF8BE72AE957B9E04741E85", // Microsoft Timestamp Root
+]);
+// Microsoft's own development and test roots: Visual Studio and the Windows driver kit add these.
+const MICROSOFT_DEV_ROOT = /^CN=Microsoft (ECC )?(Development|Testing) Root Certificate Authority \d{4},|^CN=Microsoft Test Root Authority,/;
+// Names of real certificate authorities. A trusted certificate using one that isn't Microsoft's copy is a look-alike.
+const CA_NAMES = /\b(DigiCert|Sectigo|Comodo|USERTrust|GlobalSign|ISRG|Let'?s Encrypt|Entrust|Go ?Daddy|Starfield|Amazon Root|Google Trust Services|GTS Root|IdenTrust|QuoVadis|Baltimore|VeriSign|Symantec|Thawte|GeoTrust|SSL\.com|SecureTrust|Trustwave|Certum|Buypass|Actalis|HARICA|D-TRUST|T-TeleSec|SwissSign|AffirmTrust|Certigna|Microsoft|Apple Root)\b/i;
+
+const certName = (subject) => (String(subject || "").match(/CN=([^,]+)/) || String(subject || "").match(/OU=([^,]+)/) || [, String(subject || "")])[1].trim();
+const listNames = (rs) => `${rs.slice(0, 3).map((r) => certName(r.subject)).join(", ")}${rs.length > 3 ? ` and ${rs.length - 3} more` : ""}`;
+
+/**
+ * The trusted certificate list, judged as a whole. Certificates on Microsoft's signed list, trusted for the
+ * whole computer, are Windows' own and pass. Of the rest: a secret key on this computer, or a real authority's
+ * name on a copy that isn't Microsoft's, is raised one by one; ones added for one account, ones off the list,
+ * and weak or ended ones are each listed together. Ones the threat list already names are left to it.
+ * listRead false means Microsoft's list couldn't be read, so nothing is judged by whether it's on it.
+ * Returns [{ rule, extra }].
+ */
+export function rootStoreFindings(roots, { computer = "", listRead = true, threats = {}, now = Date.now() } = {}) {
+  const out = [];
+  const named = (r) => (threats.interceptionRoots || []).some((t) => matchAny(`${r.subject} ${r.issuer}`, t.match));
+  const own = (r) => WINDOWS_OWN_ROOTS.has(String(r.thumb || "").toUpperCase()) || (computer && certName(r.subject).toLowerCase() === String(computer).toLowerCase());
+  const rest = arr(roots).filter((r) => !(r.ms && !r.user) && !named(r) && !own(r));
+  const dev = (r) => MICROSOFT_DEV_ROOT.test(String(r.subject || ""));
+  const ended = (r) => Number.isFinite(Date.parse(r.until)) && Date.parse(r.until) < now;
+  const done = new Set();
+  // A certificate named only for a computer (CN=DESKTOP-1A2B3C), as Windows and remote management tools make for
+  // a machine itself, isn't what reads web traffic: it's listed with the others, not raised.
+  const machine = (r) => /^CN=[A-Za-z0-9-]{1,15}$/.test(String(r.subject || "").trim());
+  for (const r of rest) {
+    if (!r.key || dev(r) || machine(r)) continue;
+    done.add(r.thumb);
+    out.push({ rule: "rootKey", extra: { target: certName(r.subject), title: `A trusted certificate's secret key is on this computer: ${certName(r.subject)}` } });
+  }
+  for (const r of rest) {
+    if (!listRead || done.has(r.thumb) || dev(r) || r.ms || ended(r) || !CA_NAMES.test(certName(r.subject))) continue;
+    done.add(r.thumb);
+    out.push({ rule: "rootLookalike", extra: { target: certName(r.subject), title: `A trusted certificate uses a real authority's name but isn't Microsoft's copy: ${certName(r.subject)}` } });
+  }
+  const weak = !listRead ? [] : rest.filter((r) => !done.has(r.thumb) && !r.ms && !dev(r) && (ended(r) || /md5|sha1/i.test(r.sig || "") || (/^RSA$/i.test(r.alg || "") && Number(r.bits) > 0 && Number(r.bits) < 2048)));
+  weak.forEach((r) => done.add(r.thumb));
+  const user = rest.filter((r) => !done.has(r.thumb) && r.user && !r.ms && !dev(r));
+  user.forEach((r) => done.add(r.thumb));
+  const unlisted = !listRead ? [] : rest.filter((r) => !done.has(r.thumb) && !r.ms && !dev(r));
+  if (user.length) out.push({ rule: "rootUser", extra: { target: "Trusted certificates", title: `${user.length === 1 ? "A trusted certificate was" : `${user.length} trusted certificates were`} added for your account only: ${listNames(user)}` } });
+  if (weak.length) out.push({ rule: "rootWeak", extra: { target: "Trusted certificates", title: `${weak.length === 1 ? "A trusted certificate is" : `${weak.length} trusted certificates are`} weak or past their end date: ${listNames(weak)}` } });
+  if (unlisted.length) out.push({ rule: "rootUnlisted", extra: { target: "Trusted certificates", title: `${unlisted.length === 1 ? "A trusted certificate isn't" : `${unlisted.length} trusted certificates aren't`} on Microsoft's list: ${listNames(unlisted)}` } });
+  return out;
+}
+
+/** Failed sign-ins from one address in a day that count as someone guessing passwords, not someone mistyping. */
+export const SIGNIN_BURST = 20;
+
 const PRIVATE_IP = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
 
 /** Who answers this computer's name lookups: a known resolver, the router (and so the provider), or someone else. */
@@ -420,6 +527,8 @@ const R = {
   avOff: { ruleId: "bw-av-off", algorithm: "Virus protection", risk: "exposed", severity: "critical", waysIn: ["spyware"], title: "No virus protection is running", fix: "Open Windows Security > Virus & threat protection and turn on Real-time protection. If you use another antivirus, open it and make sure it's on and up to date." },
   avStale: { ruleId: "bw-av-stale", algorithm: "Virus protection", risk: "hardening", severity: "medium", waysIn: ["spyware"], title: "Virus protection hasn't updated in over a week", fix: "Open Windows Security > Virus & threat protection > Protection updates and press Check for updates." },
   tamper: { ruleId: "bw-av-tamper", algorithm: "Virus protection", risk: "hardening", severity: "high", waysIn: ["spyware"], title: "Tamper protection is off", fix: "Tamper protection stops harmful software from switching your virus protection off. Turn it on in Windows Security > Virus & threat protection > Manage settings." },
+  rdpOutside: { ruleId: "bw-rdp-signin-outside", algorithm: "Remote Desktop", risk: "exposed", severity: "high", waysIn: ["break-in"], fix: "Someone signed in to this computer with Remote Desktop from an address on the open internet, not from your home network or a VPN. If that was you or someone you trust, it's fine, but Remote Desktop open to the internet is one of the most attacked doors there is: reach it through a VPN instead. If it wasn't you, change this account's password from another device and use the I think I've been hacked walk-through." },
+  signinBurst: { ruleId: "bw-signin-burst", algorithm: "Sign-in attempts", risk: "exposed", severity: "high", waysIn: ["break-in"], fix: "Something has been trying password after password to sign in to this computer from another device. Make sure the account has a long password, turn on Network Level Authentication for Remote Desktop, and don't leave Remote Desktop open to the internet: reach it through a VPN instead." },
   rdp: { ruleId: "bw-rdp-on", algorithm: "Remote Desktop", waysIn: ["break-in"], title: "Remote Desktop is turned on", fix: "If you don't connect to this computer from somewhere else, turn it off: Settings > System > Remote Desktop. If you do use it, leave \"Require devices to use Network Level Authentication\" on, and reach it through a VPN rather than from the open internet." },
   remoteAssist: { ruleId: "bw-remote-assistance", algorithm: "Remote Assistance", risk: "check", severity: "low", waysIn: ["phishing"], title: "Remote Assistance invitations are allowed", fix: "Scammers who phone pretending to be tech support use this. Unless someone you know helps you this way, search the Start menu for \"Allow Remote Assistance invitations\" and untick it." },
   smb1: { ruleId: "bw-smb1", algorithm: "Old file sharing (SMB1)", risk: "hardening", severity: "high", waysIn: ["break-in"], title: "Old file sharing (SMB1) is switched on", fix: "SMB1 is how the WannaCry outbreak spread. Search the Start menu for \"Turn Windows features on or off\", untick \"SMB 1.0/CIFS File Sharing Support\", and restart. Very old network drives may need it; if one stops working, replace or update it rather than turning SMB1 back on." },
@@ -435,6 +544,11 @@ const R = {
   fwUserApp: { ruleId: "bw-fw-user-app", algorithm: "Firewall rule", risk: "hardening", severity: "medium", waysIn: ["break-in", "spyware"], fix: "The firewall lets this program accept connections, and it runs from a folder any program can write to, such as Downloads or Temp. If you don't use it, search the Start menu for \"Windows Defender Firewall with Advanced Security\", open Inbound Rules, find it by name and turn it off." },
   rootBad: { ruleId: "bw-root-intercept", algorithm: "Trusted certificate", risk: "exposed", severity: "high", waysIn: ["spyware", "network"], fix: "A certificate added to this computer lets a program read your secure web traffic, including passwords and banking. Uninstall the program that added it. If you don't recognize it, search the Start menu for \"Manage user certificates\" and \"Manage computer certificates\", find it under Trusted Root Certification Authorities, and delete it." },
   rootDebug: { ruleId: "bw-root-debug", algorithm: "Trusted certificate", risk: "hardening", severity: "medium", waysIn: ["network"], fix: "This comes from a developer tool that inspects web traffic. If you no longer use it, remove its certificate from the tool's own settings, or from \"Manage user certificates\" under Trusted Root Certification Authorities." },
+  rootKey: { ruleId: "bw-root-private-key", algorithm: "Trusted certificate", risk: "exposed", severity: "high", waysIn: ["spyware", "network"], fix: "A trusted certificate whose secret key sits on this computer lets any program that can read that key make convincing fake copies of any website, and read your secure traffic. That's how Superfish worked. Developer tools do this on purpose; if you don't use one, search the Start menu for \"Manage computer certificates\" (and \"Manage user certificates\"), find it under Trusted Root Certification Authorities, and delete it." },
+  rootLookalike: { ruleId: "bw-root-lookalike", algorithm: "Trusted certificate", risk: "exposed", severity: "high", waysIn: ["spyware", "network"], fix: "It carries the name of a real certificate authority, but it isn't the copy on Microsoft's list. Fake copies of real names are how programs that read secure traffic hide. Unless your workplace added it, search the Start menu for \"Manage computer certificates\" and \"Manage user certificates\", find it under Trusted Root Certification Authorities, and delete it." },
+  rootUser: { ruleId: "bw-root-user-added", algorithm: "Trusted certificate", risk: "check", severity: "medium", waysIn: ["spyware", "network"], fix: "These were added for your account only, by a program or by hand, not by Windows. Developer tools, some VPNs and work setups do this. If you don't know one, search the Start menu for \"Manage user certificates\", find it under Trusted Root Certification Authorities, and delete it." },
+  rootUnlisted: { ruleId: "bw-root-unlisted", algorithm: "Trusted certificate", risk: "check", severity: "low", waysIn: ["network"], fix: "Windows trusts these, but they aren't on Microsoft's current list. Programs, work setups and older Windows installs add them. If you don't know one, search the Start menu for \"Manage computer certificates\", find it under Trusted Root Certification Authorities, and delete it." },
+  rootWeak: { ruleId: "bw-root-weak", algorithm: "Trusted certificate", risk: "hardening", severity: "medium", waysIn: ["network"], fix: "A trusted certificate with a short key, or an old one that has ended, is easier to fake or no longer looked after by anyone. If you don't need it, search the Start menu for \"Manage computer certificates\" (and \"Manage user certificates\"), find it under Trusted Root Certification Authorities, and delete it." },
   rootAv: { ruleId: "bw-root-antivirus", algorithm: "Trusted certificate", risk: "check", severity: "low", waysIn: ["network"], fix: "Your antivirus reads secure web pages to scan them. That's how it's designed, but it also weakens the protection the page itself gives. Most of these products let you turn off HTTPS or web scanning in their settings; your browser and Windows already block most dangerous pages." },
   wifiOpen: { ruleId: "bw-wifi-open", algorithm: "Wi-Fi security", waysIn: ["network"], title: "You're on a Wi-Fi network with no password", fix: "Anyone nearby can see what this computer sends that isn't encrypted, and can set up a fake copy of the network. Use a VPN on networks like this. If it's your own network, set a WPA2 or WPA3 password on the router." },
   wifiWeak: { ruleId: "bw-wifi-weak", algorithm: "Wi-Fi security", risk: "hardening", severity: "high", waysIn: ["network"], fix: "This kind of Wi-Fi security can be broken in minutes. If it's your network, change the router's Wi-Fi security to WPA2 (AES) or WPA3. If it isn't, use a VPN while you're on it." },
@@ -529,6 +643,12 @@ export function windowsFindings(facts, threats, now = Date.now(), { selfPath = "
   // 4. Ways into this computer
   checked.push("Remote access settings");
   if (Number(facts.rdp?.deny) === 0) add(R.rdp, { risk: Number(facts.rdp?.nla) === 0 ? "exposed" : "hardening", severity: Number(facts.rdp?.nla) === 0 ? "high" : "medium", title: Number(facts.rdp?.nla) === 0 ? "Remote Desktop is on and doesn't ask who you are before connecting" : R.rdp.title });
+  // Having Remote Desktop on is a setting. A sign-in from the open internet, or a run of failed sign-ins from
+  // another device, is what's worth raising.
+  const outside = [...new Set(arr(facts.rdpSignIns).map((s) => String(s.from || "")).filter(isPublic))];
+  if (outside.length) add(R.rdpOutside, { target: outside[0], title: `Someone signed in with Remote Desktop from outside your home network: ${outside.slice(0, 3).join(", ")}` });
+  const fails = arr(facts.failedSignIns?.from).filter((x) => x.ip && x.ip !== "127.0.0.1" && x.ip !== "::1" && Number(x.count) >= SIGNIN_BURST);
+  if (fails.length) add(R.signinBurst, { target: fails[0].ip, title: `${fails.reduce((n, x) => n + Number(x.count), 0)} failed sign-ins to this computer in a day, from ${fails.map((x) => x.ip).slice(0, 3).join(", ")}` });
   if (Number(facts.remoteAssistance) === 1) add(R.remoteAssist);
   if (facts.smb1 && (/running/i.test(facts.smb1.client) || /running/i.test(facts.smb1.server))) add(R.smb1);
   if (Number(facts.uac?.lua) === 0) add(R.uacOff);
@@ -567,6 +687,7 @@ export function windowsFindings(facts, threats, now = Date.now(), { selfPath = "
     const rule = hit.kind === "antivirus" ? R.rootAv : hit.kind === "debug" ? R.rootDebug : R.rootBad;
     add(rule, { target: hit.name, title: hit.kind === "antivirus" ? `${hit.name} reads your secure web traffic` : hit.kind === "debug" ? `${hit.name} can read this computer's secure web traffic` : `${hit.name} is trusted to read your secure web traffic` });
   }
+  for (const f of rootStoreFindings(facts.roots, { computer: facts.computer, listRead: Number(facts.msRootList) > 100, threats, now })) add(R[f.rule], f.extra);
   if (arr(facts.roots).length) checked.push("Trusted certificates");
 
   // 5. Wi-Fi

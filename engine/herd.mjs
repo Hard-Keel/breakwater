@@ -212,7 +212,7 @@ export function sightingsWords(e, what = "had it") {
   return `Several Breakwater users who ${what} flagged it`;
 }
 
-// ---------- what this copy could share (only when sharing is on, and only once the server exists) ----------
+// ---------- what this copy shares with the herd server (only when sharing is on; sent by herd-client.mjs) ----------
 
 /** How long this copy has been installed, as a band rather than a date. */
 export function ageBand(installedAt, now = Date.now()) {

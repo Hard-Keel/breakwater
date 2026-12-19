@@ -85,13 +85,14 @@ export function herdSample(sample, ctx) {
     }
   }
 
-  // A flood: warn only. The attackers' addresses can be reported; this computer's own never is.
+  // A flood: warn only. The attackers' addresses can be reported as fingerprints; this computer's own never is.
   const flood = floodSigns(sample.syn);
   if (flood) {
     findings.push(herdFinding({ ruleId: "bw-flood", algorithm: "Connection flood", waysIn: ["network"], target: "This computer",
       title: "Something may be flooding this computer's connection",
       fix: `${flood.sources} different places are opening connections to this computer at once. Restart your router: it usually gets a new address, which ends the flood. If it keeps happening, call your internet provider and tell them you're seeing a flood (a denial-of-service attack).` }));
-    for (const ip of flood.attackers) reports.push({ lane: LANE, kind: "ddos-source", ip, day: new Date(now).toISOString().slice(0, 10) });
+    // Only the list's salted fingerprint of each attacker's address goes in a report, never the address itself.
+    for (const ip of flood.attackers) { const r = herdReport({ kind: "ddos-ip", hash: herdHash("ddos-ip", ip), verdict: "flagged", band: "high", installedAt, now }); if (r) reports.push(r); }
   }
 
   // One pop-up per thing per reading, stops first.

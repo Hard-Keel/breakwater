@@ -272,7 +272,7 @@ function home(s) {
   const share = !s.sharing.firstRunSeen ? el("div", { class: "strip" },
     el("span", { text: "Breakwater shares anonymous threat data with Hard Keel, never anything that points to you." }),
     el("button", { class: "link", text: "What's shared", onclick: () => open({ key: "sharing", light: "note", from: "home", title: "What Breakwater shares",
-      what: "Which checks found something, counted in rough ranges. What kinds and makers of devices are on home networks. For a program Breakwater flags: its fingerprint, who signed it, what it calls itself, the servers it talked to, and the folder it ran from with your user name taken out. These are the attacker's details, and they help protect everyone who runs Breakwater.",
+      what: "Which checks found something, counted in rough ranges. What kinds and makers of devices are on home networks. For a program Breakwater flags: its fingerprint, who signed it, what it calls itself, what started it, whether it starts itself, and the servers on the internet it talked to. When something on Hard Keel's shared warning list turns up here, a scrambled fingerprint of it and whether this computer flagged it too. These are the attacker's details, and they help protect everyone who runs Breakwater.",
       fix: `Never shared: your name, your address on the internet, your files, what you browse or type, your habits, device serial numbers or network names. You can turn sharing off in Settings.${s.sharing.live ? "" : " This is a test copy, so nothing is sent yet."}` }) }),
     el("button", { class: "btn small", text: "Got it", onclick: () => bw.sharing({ firstRunSeen: true }) })) : null;
 

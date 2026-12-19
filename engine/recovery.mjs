@@ -8,6 +8,8 @@
 /** Signs strong enough for Breakwater to raise recovery on its own. */
 const STRONG = new Set(["bw-keylogger-known", "bw-watch-keyreader", "bw-startup-tampered", "bw-root-intercept"]);
 const LISTEN = new Set(["bw-watch-mic-unknown", "bw-watch-side-upload", "bw-watch-script-online"]);
+/** Signs that count in pairs. A setting, like Remote Desktop being on, is never one: only what someone did. */
+const WEAK = new Set(["bw-av-off", "bw-rdp-signin-outside", "bw-signin-burst", "bw-root-private-key", "bw-root-lookalike"]);
 
 /**
  * Whether what Breakwater sees points to someone having got in.
@@ -19,9 +21,14 @@ export function compromiseSigns(p = {}) {
   for (const f of p.findings || []) {
     const v = f.about?.verdict;
     if (v === "bad" || STRONG.has(f.ruleId) || (LISTEN.has(f.ruleId) && f.light === "red" && v !== "ok" && v !== "unclear")) signs.push({ key: f.key, title: f.title });
-    else if (v === "suspicious" || (f.ruleId === "bw-remote-tool" && f.light) || f.ruleId === "bw-av-off") weak.push({ key: f.key, title: f.title });
+    else if (v === "suspicious" || (f.ruleId === "bw-remote-tool" && f.light) || WEAK.has(f.ruleId)) weak.push({ key: f.key, title: f.title });
   }
-  for (const a of p.changes?.alerts || []) if (a.light && /proxy|certificate/i.test(a.title)) weak.push({ key: `change|${a.name || a.title}`, title: a.title });
+  // A new certificate or proxy counts once per item, however many lists Windows shows it in.
+  const seen = new Set();
+  for (const a of p.changes?.alerts || []) {
+    const key = `change|${a.name || a.title}`;
+    if (a.light && /proxy|certificate/i.test(a.title) && !seen.has(key)) { seen.add(key); weak.push({ key, title: a.title }); }
+  }
   const all = [...signs, ...(signs.length || weak.length >= 2 ? weak : [])];
   return { suspected: signs.length > 0 || weak.length >= 2, signs: all };
 }
