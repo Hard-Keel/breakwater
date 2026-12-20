@@ -5,7 +5,7 @@
 // snapshot; the next one compares. Kept quiet: a change that's almost always harmless is listed in the
 // window and never pops up. Pure, fed by the facts pc-windows.mjs reads.
 import { resolverKind, normalizeIp } from "./pc-windows.mjs";
-import { UNSIGNED, USER_WRITABLE } from "./keystroke.mjs";
+import { UNSIGNED, USER_WRITABLE, cleanName } from "./keystroke.mjs";
 
 const arr = (x) => (Array.isArray(x) ? x : x == null ? [] : [x]);
 const base = (p) => String(p || "").split(/[\\/]/).pop();
@@ -48,11 +48,14 @@ export function hardKeelOwn(x) {
 const risky = (x) => UNSIGNED.has(x.signature) || (USER_WRITABLE.test(x.path) && x.signature !== "Valid");
 const cn = (subject) => String(subject || "").replace(/^CN=/, "").split(",")[0];
 const ours = (x, what) => ({ kind: "drift", name: x.name, light: null, title: `${hardKeelOwn(x)} added its own ${what}: ${x.name}`, fix: "This is part of Hard Keel's own software, installed in Program Files. Nothing to do." });
+// The name to show, and, when Windows glued an id onto it, a line giving the full name to look for.
+const shown = (x) => cleanName(x.name) || x.name;
+const listed = (x) => (x.source === "task" && shown(x) !== x.name ? ` In Task Scheduler the task's full name is ${x.name}.` : "");
 const ALERT = {
-  startup: (x) => hardKeelOwn(x) ? ours(x, x.source === "task" ? "update task" : "start-up entry") : ({ kind: "drift", name: x.name, light: risky(x) ? "yellow" : null, title: `New program that starts with Windows: ${x.name}`,
-    fix: risky(x) ? "It isn't signed by a known maker, or it runs from a folder any program can write to. If you didn't just install something that explains it, open Task Manager > Startup apps, disable it, and run a Microsoft Defender Offline scan." : "If you just installed something, that explains it. If not, you can disable it in Task Manager > Startup apps." }),
-  tasks: (x) => hardKeelOwn(x) ? ours(x, "update task") : ({ kind: "drift", name: x.name, light: risky(x) ? "yellow" : null, title: `New scheduled task: ${x.name}`,
-    fix: risky(x) ? `It runs ${base(x.path) || "a program"}, which isn't signed by a known maker. Harmful software uses scheduled tasks to come back after it's removed. If you don't know it, open Task Scheduler, find it, and disable it, then run a Microsoft Defender Offline scan.` : "Programs add these to check for updates. If you just installed something, that explains it." }),
+  startup: (x) => hardKeelOwn(x) ? ours(x, x.source === "task" ? "update task" : "start-up entry") : ({ kind: "drift", name: x.name, light: risky(x) ? "yellow" : null, title: `New program that starts with Windows: ${shown(x)}`,
+    fix: (risky(x) ? "It isn't signed by a known maker, or it runs from a folder any program can write to. If you didn't just install something that explains it, open Task Manager > Startup apps, disable it, and run a Microsoft Defender Offline scan." : "If you just installed something, that explains it. If not, you can disable it in Task Manager > Startup apps.") + listed(x) }),
+  tasks: (x) => hardKeelOwn(x) ? ours(x, "update task") : ({ kind: "drift", name: x.name, light: risky(x) ? "yellow" : null, title: `New scheduled task: ${shown(x)}`,
+    fix: (risky(x) ? `It runs ${base(x.path) || "a program"}, which isn't signed by a known maker. Harmful software uses scheduled tasks to come back after it's removed. If you don't know it, open Task Scheduler, find it, and disable it, then run a Microsoft Defender Offline scan.` : "Programs add these to check for updates. If you just installed something, that explains it.") + listed(x) }),
   // Windows keeps its own list of trusted certificates current from Microsoft's signed list. One that is on
   // that list and trusted for the whole computer is Windows' own update, listed but never raised.
   roots: (x) => x.ms && !x.user ? ({ kind: "drift", name: cn(x.subject), light: null, title: `Windows added a certificate from Microsoft's trusted list: ${cn(x.subject)}`, fix: "Windows keeps its list of trusted certificates up to date by itself. Nothing to do." }) : ({ kind: "drift", name: cn(x.subject), light: "yellow", title: `A new certificate is trusted on this computer: ${cn(x.subject)}`,

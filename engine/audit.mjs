@@ -29,7 +29,7 @@ export function auditSteps(p = {}) {
   step({ id: "protection", title: "Virus protection", acts: ["defender"],
     state: av.length ? "look" : p.defender ? "good" : "look",
     says: av.length ? av.length === 1 ? "One part of your virus protection isn't doing its job." : `${av.length} parts of your virus protection aren't doing their job.` : p.defender?.state === "other" ? `${p.defender.other} is on and up to date.` : p.defender ? "Microsoft Defender is on, up to date, and protected from being switched off." : "Breakwater hasn't read your virus protection yet. Press Scan this computer on Home first.",
-    items: lines(av), how: "Open Windows Security with the button and turn on anything that's off. Tamper protection matters most: it stops harmful software from switching the rest off." });
+    items: lines(av), how: "Open Windows Security with the button below and turn on anything that's off. Tamper protection matters most: it stops harmful software from switching the rest off." });
 
   const upd = has(f, ["bw-updates-stale", "bw-os-unsupported", "bw-reboot-pending"]);
   step({ id: "updates", title: "Windows updates", state: upd.length ? "look" : "good",
@@ -42,7 +42,7 @@ export function auditSteps(p = {}) {
     state: start.length ? "ask" : "good", items: lines(start),
     says: start.length ? `${start.length === 1 ? "This program starts" : "These programs start"} every time you sign in, and nobody vouches for ${start.length === 1 ? "it" : "them"}.` : "Every program that starts by itself is signed by its maker, or lives where Windows keeps its own.",
     question: start.length ? `Do you know ${start.length === 1 ? "this program" : "every program here"}?` : null, options: ["Yes", "No", "Not sure"],
-    how: "Open Startup apps with the button and turn off any you don't know. Then run a Microsoft Defender Offline scan from Windows Security." });
+    how: "Open Startup apps with the button below and turn off any you don't know. Then run a Microsoft Defender Offline scan from Windows Security." });
 
   const remote = has(f, ["bw-remote-tool", "bw-rdp-on", "bw-remote-assistance"]);
   step({ id: "remote", title: "Remote control", state: remote.length ? "ask" : "good", items: lines(remote),

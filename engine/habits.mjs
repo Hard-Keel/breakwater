@@ -89,7 +89,7 @@ const longDate = (t) => new Date(t).toLocaleDateString("en-US", { month: "long",
  * Windows hides the trap: "On resume, display logon screen" does nothing while the screen saver is (None).
  */
 export function lockCause(lk) {
-  const steps = (first) => `Open Screen saver settings with the button. ${first} Then press OK. Pressing Windows key + L when you get up locks it right away.`;
+  const steps = (first) => `Open Screen saver settings with the button below. ${first} Then press OK. Pressing Windows key + L when you get up locks it right away.`;
   const sleep = lk.sleepMinutes ? lk.sleepAsks ? ` It goes to sleep after ${lk.sleepMinutes} minutes, which is too long to count.` : ` It goes to sleep after ${lk.sleepMinutes} minutes, but doesn't ask for your password when it wakes.` : "";
   if (!lk.saverPicked && lk.saverAsks) return {
     title: "Your screen saver is (None), so the lock tick does nothing",
@@ -121,13 +121,13 @@ export function habitTips(hf, { now = Date.now(), answers = {} } = {}) {
   const pw = hf.passwords || {};
   if (!pw.manager && answers.passwords !== "A password manager" && (pw.browsers?.length || answers.passwords === "Saved in my browser" || answers.passwords === "I reuse a few")) {
     tip({ id: "passwords", title: "Keep your passwords in a password manager",
-      why: `${pw.browsers?.length ? `${pw.browsers.join(" and ")} ${pw.browsers.length === 1 ? "is" : "are"} set to keep your passwords. ` : ""}Harmful programs go looking for passwords saved in browsers first, and a browser won't warn you when you use the same password twice.`,
+      why: `${pw.browsers?.length ? `${pw.browsers.join(" and ")} ${pw.browsers.length === 1 ? "is" : "are"} set to keep your passwords, and harmful programs look for passwords in browsers first.` : "Harmful programs look for passwords saved in browsers first."} A separate password manager is safer: it keeps them locked behind one main password that only you know, and makes a different password for every site easy.`,
       how: "Bitwarden is our pick: free, on every phone and computer, and checked by outside security firms every year. Install it, let it bring in the passwords your browser kept, then turn off saving in the browser. Change your email password first, then your bank.", acts: ["bitwarden"] });
   }
   if (hf.smartscreenOff) {
     tip({ id: "warnings", title: "Let Windows warn you about unknown downloads",
       why: "The warning that says \"Windows protected your PC\" is switched off, so programs nobody vouches for open without a word.",
-      how: "Open App & browser control with the button and turn on Check apps and files. When the warning appears, choose Don't run unless you know exactly where the program came from.", acts: ["appbrowser"] });
+      how: "Open App & browser control with the button below and turn on Check apps and files. When the warning appears, choose Don't run unless you know exactly where the program came from.", acts: ["appbrowser"] });
   } else if (hf.unsignedDownloads >= 2) {
     tip({ id: "warnings", title: "Slow down when Windows says \"Windows protected your PC\"",
       why: `There ${hf.unsignedDownloads === 1 ? "is a program" : `are ${hf.unsignedDownloads} programs`} in your Downloads from the last month that no maker vouches for. Windows warns before opening these, and the warning is right more often than not.`,
@@ -136,7 +136,7 @@ export function habitTips(hf, { now = Date.now(), answers = {} } = {}) {
   if (hf.pausedUntil && hf.pausedUntil > now) {
     tip({ id: "updates", title: "Let Windows update",
       why: `Windows updates are paused until ${longDate(hf.pausedUntil)}. Most break-ins use holes that already have a fix waiting.`,
-      how: "Open Windows Update with the button and press Resume updates. If updates come at a bad time, set your active hours there instead, so Windows restarts when you're not using it.", acts: ["updates"] });
+      how: "Open Windows Update with the button below and press Resume updates. If updates come at a bad time, set your active hours there instead, so Windows restarts when you're not using it.", acts: ["updates"] });
   }
   const lk = hf.lock || {};
   if (lk.known && !lk.saver && !lk.policy && !lk.dynamic && !lk.sleep && !lk.display) {

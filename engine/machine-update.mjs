@@ -98,12 +98,22 @@ export function run(cmd, args, { timeout = 30_000 } = {}) {
 }
 
 const psExe = (env = process.env) => win32.join(sys(env), "WindowsPowerShell", "v1.0", "powershell.exe");
+/**
+ * The environment for Windows PowerShell: this one, without PSModulePath. Started from PowerShell 7 the
+ * variable points Windows PowerShell at PowerShell 7's modules, and then it can't load its own (Get-Item,
+ * Start-Process). Windows PowerShell finds its own modules when the variable is absent.
+ */
+export function psEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (k.toLowerCase() === "psmodulepath") delete out[k];
+  return out;
+}
 /** Runs a PowerShell script, hidden. Resolves with its exit code, or -1 when it couldn't start. */
 export function runScript(script, { spawnImpl = spawn, env = process.env } = {}) {
   return new Promise((done) => {
     let c;
     try {
-      c = spawnImpl(psExe(env), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: "ignore" });
+      c = spawnImpl(psExe(env), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: "ignore", env: psEnv(env) });
     } catch { done(-1); return; }
     c.on("error", () => done(-1));
     c.on("exit", (n) => done(n ?? -1));
@@ -111,14 +121,23 @@ export function runScript(script, { spawnImpl = spawn, env = process.env } = {})
 }
 /** The same, after Windows' administrator prompt. 5 means the person said no. */
 export function elevatedRun(script, opts) {
+  return runScript(elevatedScript(script), opts);
+}
+/** The script elevatedRun runs: Windows' administrator prompt for the given script, and its exit code. */
+export function elevatedScript(script) {
   const enc = Buffer.from(script, "utf16le").toString("base64");
-  return runScript([
+  return [
     "$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
     "try {",
-    `  $p = Start-Process -FilePath $ps -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${enc}'`,
+    `  $p = Start-Process -FilePath $ps -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${enc}'`,
     "} catch { exit 5 }",
+    // Holding the handle before waiting keeps the exit code, even for a script that ends at once; and
+    // waiting on this process alone doesn't wait for helpers it leaves running.
+    "$null = $p.Handle",
+    "$p.WaitForExit()",
+    "if ($null -eq $p.ExitCode) { exit 1 }",
     "exit $p.ExitCode",
-  ].join("\n"), opts);
+  ].join("\n");
 }
 
 /** Is this process the system account? The system task runs as nothing else. */
@@ -206,15 +225,49 @@ export function taskEnabled(product, execSync = execFileSync, env = process.env)
 }
 
 /**
+ * PowerShell lines that start Windows PowerShell with an encoded script as a process of its own, made by
+ * Windows' process service rather than as a child of this one. A child can be closed along with the app
+ * that started it, and "Start-Process -Wait" waits for children too; this one is neither. If Windows
+ * refuses, it falls back to an ordinary hidden start.
+ */
+function startOutside(encoded) {
+  return [
+    "$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
+    `$e = '${encoded}'`,
+    "$r = $null",
+    "try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = \"\`\"$ps\`\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $e\" } -ErrorAction Stop } catch {}",
+    "if (-not $r -or $r.ReturnValue -ne 0) { Start-Process -FilePath $ps -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$e }",
+  ];
+}
+
+/**
  * With automatic updates off the task is turned off, and only an administrator can start it. "Update now"
- * then turns it on just long enough to start one run, and off again; a run already started carries on.
+ * then turns it on just long enough for one run, and off again. The turning off waits, in a hidden helper,
+ * until that run has finished, and does it again once the installer it started has had time to finish,
+ * since the installer refreshes the task. The script itself returns at once, so the app can close.
  */
 export function runOnceScript(product) {
   const name = `${PRODUCTS[product]} update`;
-  const t = `-TaskPath '\\Hard Keel\\' -TaskName '${name}' -ErrorAction Stop`;
+  const t = `-TaskPath '\\Hard Keel\\' -TaskName '${name}'`;
+  // Kept short: it travels encoded inside the encoded administrator script, and Windows limits how long
+  // a command line can be.
+  const later = [
+    `function S { (Get-ScheduledTask ${t} -EA 0).State }`,
+    `function D { Disable-ScheduledTask ${t} -EA 0 | Out-Null }`,
+    "for ($i = 0; $i -lt 20 -and (S) -ne 'Running'; $i++) { sleep 1 }",
+    "for ($i = 0; $i -lt 600 -and (S) -eq 'Running'; $i++) { sleep 1 }",
+    "D",
+    // The run starts the installer from the updates folder, and the installer refreshes the task as it
+    // finishes. Once that installer is gone, make sure the task is still off, and stop there.
+    `$d = "$env:ProgramFiles\\Hard Keel\\Updates\\${PRODUCTS[product]}\\"`,
+    "for ($i = 0; $i -lt 300 -and (Get-CimInstance Win32_Process -EA 0 | ? { $_.ExecutablePath -like \"$d*\" }); $i++) { sleep 1 }",
+    "sleep 2; if ((S) -ne 'Disabled') { D }",
+  ].join("\n");
+  const enc = Buffer.from(later, "utf16le").toString("base64");
   return [
-    `Enable-ScheduledTask ${t} | Out-Null`,
-    `try { Start-ScheduledTask ${t}; Start-Sleep -Seconds 3 } finally { Disable-ScheduledTask ${t} | Out-Null }`,
+    `Enable-ScheduledTask ${t} -ErrorAction Stop | Out-Null`,
+    `try { Start-ScheduledTask ${t} -ErrorAction Stop } catch { Disable-ScheduledTask ${t} | Out-Null; exit 1 }`,
+    ...startOutside(enc),
     "exit 0",
   ].join("\n");
 }
@@ -260,6 +313,7 @@ export function createMachineUpdater({
 }) {
   const dir = updatesDir(product, execPath, env);
   const st = { auto: true, checking: false, available: null, ready: null, error: "" };
+  let helper = Promise.resolve(true);
   const view = () => ({ auto: st.auto, checking: st.checking, available: st.available, ready: st.ready, error: st.error, machine: true });
   const changed = () => { try { onChange(view()); } catch {} };
   function readTask() {
@@ -295,7 +349,7 @@ export function createMachineUpdater({
     try {
       execSync(win32.join(sys(env), "schtasks.exe"), ["/Run", "/TN", taskName(product)], { windowsHide: true, timeout: 15_000 });
     } catch (e) { log(`couldn't start the update task: ${e?.message || e}`); return false; }
-    if (relaunch) startRelaunchHelper(execPath, st.ready, args, { spawnImpl, env });
+    helper = relaunch ? startRelaunchHelper(execPath, st.ready, args, { spawnImpl, env }) : Promise.resolve(true);
     log(`asked the update task to install ${st.ready}`);
     return true;
   }
@@ -330,7 +384,9 @@ export function createMachineUpdater({
     return code;
   }
   readTask();
-  return { check, refresh, requestInstall, setAuto, progress, startNow, state: view, machine: true };
+  /** Resolves once the reopen helper from the last requestInstall is running on its own. */
+  const whenHelperStarted = () => helper;
+  return { check, refresh, requestInstall, whenHelperStarted, setAuto, progress, startNow, state: view, machine: true };
 }
 
 // ---------- "Update now" ----------
@@ -346,8 +402,13 @@ export async function updateNow(updater, { runElevated, sleep = (ms) => new Prom
   const from = now();
   const started = await updater.startNow(runElevated);
   if (started === "declined") return { said: "You said no in Windows' prompt, so nothing changed." };
-  if (started !== "started") return { said: `Windows didn't start the update. ${name} will try again later.` };
   const fresh = (p) => p && p.at && Date.parse(p.at) >= from - 2_000;
+  // If Windows' answer was unclear, the task may still have started: look at its note for a few seconds.
+  if (started !== "started") {
+    let seen = false;
+    for (let i = 0; i < 8 && !seen; i++) { await sleep(1_500); seen = fresh(updater.progress()); }
+    if (!seen) return { said: `Windows didn't start the update. ${name} will try again later.` };
+  }
   while (now() - from < timeoutMs) {
     await sleep(1_500);
     const p = updater.progress();
@@ -356,6 +417,21 @@ export async function updateNow(updater, { runElevated, sleep = (ms) => new Prom
     if (fresh(p) && p.state === "error") return { said: `The update didn't download. ${name} will try again later.` };
   }
   return { said: `The update is taking a while. ${name} will finish it later.` };
+}
+
+// ---------- updating on launch ----------
+/**
+ * On launch, with automatic updates on: a quick look for a signed newer version. Resolves with that
+ * version, or null to open as usual (nothing newer, offline, slower than checkMs, or updates off).
+ * Works for both kinds of copy. Never asks for administrator approval: with updates off it does nothing.
+ */
+export async function launchCheck(updater, { checkMs = 4_000 } = {}) {
+  if (!updater || !updater.state().auto) return null;
+  let timer;
+  await Promise.race([updater.check().catch(() => null), new Promise((ok) => { timer = setTimeout(ok, checkMs); })]);
+  clearTimeout(timer);
+  const s = updater.state();
+  return s.auto ? s.ready || s.available || null : null;
 }
 
 // ---------- moving a copy for one person to Program Files ----------
@@ -417,14 +493,26 @@ export function moveScript(installer, exe) {
   ].join("\n");
 }
 
-/** Starts the hidden helper that reopens the app once the new version is in place. */
-export function startRelaunchHelper(exe, version, args = [], { spawnImpl = spawn, env = process.env } = {}) {
-  const ps = relaunchCommand(exe, version, args);
-  if (!ps) return false;
-  try {
-    const c = spawnImpl(psExe(env), ps, { detached: true, stdio: "ignore", windowsHide: true });
-    c.on?.("error", () => {});
+/**
+ * Starts the hidden helper that reopens the app once the new version is in place. Resolves true once the
+ * helper is running on its own (or after 15 seconds at most), false if it couldn't start. The app waits
+ * for this before it closes, since closing first can take the starter down with it.
+ */
+export function startRelaunchHelper(exe, version, args = [], { spawnImpl = spawn, env = process.env, waitMs = 15_000 } = {}) {
+  const inner = relaunchCommand(exe, version, args);
+  if (!inner) return Promise.resolve(false);
+  // The helper has to outlive the app, which closes for the update, so it starts outside the app's processes.
+  const ps = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+    Buffer.from([...startOutside(inner.at(-1)), "exit 0"].join("\n"), "utf16le").toString("base64")];
+  return new Promise((done) => {
+    let c;
+    // Not detached: a detached Windows PowerShell has no console and can stop before it runs anything.
+    // This starter only hands the helper to Windows and ends, and the app waits for it.
+    try { c = spawnImpl(psExe(env), ps, { stdio: "ignore", windowsHide: true, env: psEnv(env) }); } catch { done(false); return; }
+    const t = setTimeout(() => done(true), waitMs);
+    t.unref?.();
+    c.on?.("error", () => { clearTimeout(t); done(false); });
+    c.on?.("exit", (code) => { clearTimeout(t); done(code === 0); });
     c.unref?.();
-    return true;
-  } catch { return false; }
+  });
 }

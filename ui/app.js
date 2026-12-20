@@ -11,11 +11,11 @@ const SETTINGS = [
   ["startWithWindows", "Start with Windows", "Breakwater starts quietly in the tray when you sign in."],
   ["notify", "Tell me when something changes", "A notice for a new problem, or one that came back."],
   ["herd", "Warn me about programs others flagged",
-    "At most 3 questions a day. A stop only when this computer agrees."],
+    "When a program other Breakwater users flagged starts here, Breakwater asks you about it, at most 3 times a day. It stops a program only if this computer's own checks also find it suspicious."],
   ["habitTips", "Tips about everyday habits", "One small tip at a time. Worked out on this computer and never shared."],
   ["homeNetwork", "Check my home network too", "Only for a network that's yours. Breakwater looks and changes nothing."],
   ["factoryPasswords", "Test my devices' factory passwords", "Scans try each maker's factory password once on devices with a sign-in box. Nothing on them changes."],
-  ["autoUpdate", "Install updates automatically", "Only versions signed by Hard Keel, while Breakwater sits in the tray. Left off, it tells you when one is out."],
+  ["autoUpdate", "Keep Breakwater up to date", "Installs updates signed by Hard Keel as Breakwater starts, and while it sits in the tray. Left off, Settings tells you when one is out."],
 ];
 
 // Three places to go. Settings sits behind the gear, and the hacked walk-through is a button just above it on every page.
@@ -67,27 +67,42 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // ---------- lists that turn pages instead of scrolling ----------
 
 /**
- * A list that fills the space it's given and turns pages. Rows are one fixed height, so the number per
- * page comes straight from the space; the full text of each row is one click away.
+ * A list that fills the space it's given and turns pages. Rows wrap, so they differ in height: every row is
+ * laid out once to find where each page starts, and a row is never cut short. The full story of each row is
+ * one click away.
  */
-function pane(key, rows, row, { empty = "Nothing here.", rowH = 60 } = {}) {
+function pane(key, rows, row, { empty = "Nothing here." } = {}) {
   const box = el("div", { class: "pane" });
   const body = el("div", { class: "pane-rows" });
   const foot = el("div", { class: "pager" });
   box.append(body, foot);
-  const render = (again) => {
-    const per = Math.max(1, Math.floor(body.clientHeight / rowH) || 1);
-    const pages = Math.max(1, Math.ceil(rows.length / per));
+  /** Where each page starts, for the room the rows have now. */
+  const pageStarts = () => {
+    const room = body.clientHeight;
+    body.replaceChildren(...rows.map(row));
+    const kids = [...body.children];
+    const starts = [0];
+    kids.forEach((k, i) => {
+      const top = kids[starts.at(-1)].offsetTop;
+      if (i > starts.at(-1) && k.offsetTop + k.offsetHeight - top > room) starts.push(i);
+    });
+    return starts;
+  };
+  const render = () => {
+    if (!rows.length) { body.replaceChildren(el("p", { class: "note", text: empty })); foot.replaceChildren(); return; }
+    // The page numbers take room of their own: put them in first when there will be more than one page.
+    foot.classList.remove("on");
+    let starts = pageStarts();
+    if (starts.length > 1) { foot.classList.add("on"); starts = pageStarts(); }
+    const pages = starts.length;
     const at = Math.min(state.pages[key] || 0, pages - 1);
     state.pages[key] = at;
-    body.replaceChildren(...(rows.length ? rows.slice(at * per, at * per + per).map(row) : [el("p", { class: "note", text: empty })]));
+    body.replaceChildren(...rows.slice(starts[at], starts[at + 1] ?? rows.length).map(row));
     foot.replaceChildren(...(pages > 1 ? [
       el("button", { class: "turn", text: "‹", "aria-label": "Previous page", disabled: at === 0, onclick: () => { state.pages[key] = at - 1; render(); } }),
       el("span", { text: `${at + 1} of ${pages}` }),
       el("button", { class: "turn", text: "›", "aria-label": "Next page", disabled: at >= pages - 1, onclick: () => { state.pages[key] = at + 1; render(); } }),
     ] : []));
-    // The page numbers take room of their own: measure again once they're in.
-    if (!again && pages > 1 && per * rowH > body.clientHeight) render(true);
   };
   requestAnimationFrame(() => render());
   return box;
@@ -134,6 +149,9 @@ function fromLive(x, from) {
 
 // ---------- the full story of one thing ----------
 
+/** One paragraph, or several when the text comes as a list of lines. */
+const paras = (t) => (Array.isArray(t) ? t : [t]).filter(Boolean).map((x) => el("p", { class: "para", text: x }));
+
 function detail(d) {
   const a = d.about;
   const acts = [...new Set([...(a?.acts || (d.kind ? [`privacy-${d.kind}`] : [])), ...(d.acts || [])])];
@@ -163,8 +181,9 @@ function detail(d) {
     el("button", { class: "back", onclick: back, text: `‹ ${d.parent?.title || NAMES[d.from] || "Back"}` }),
     el("div", { class: "dhead" }, d.eyebrow ? null : light(d.light), el("span", { class: "eyebrow", text: d.eyebrow || (a ? `${wordOf(d)} · ${VERDICT[a.verdict]}` : wordOf(d)) })),
     el("h1", { class: "dtitle", text: d.title }),
-    d.what ? el("div", { class: "block" }, el("p", { class: "label", text: "What this is" }), el("p", { class: "para", text: d.what })) : null,
-    d.fix ? el("div", { class: "block" }, el("p", { class: "label", text: "What to do" }), el("p", { class: "para", text: d.fix })) : null,
+    d.what ? el("div", { class: "block" }, el("p", { class: "label", text: d.whatLabel || "What this is" }), ...paras(d.what)) : null,
+    d.fix ? el("div", { class: "block" }, el("p", { class: "label", text: d.fixLabel || "What to do" }), ...paras(d.fix)) : null,
+    d.note ? el("p", { class: "note", text: d.note }) : null,
     d.ask ? el("div", { class: "ask" }, el("p", { class: "q", text: d.ask.question }),
       el("div", { class: "choices" }, d.ask.options.map((o) => el("button", { class: `choice${d.ask.answer === o ? " picked" : ""}`, text: o, onclick: async () => { await bw.journal("audit", { id: d.ask.id, answer: o }); back(); } })))) : null,
     d.fixed ? el("p", { class: "said", text: "Fixed just now. The next scan will confirm it." }) : null,
@@ -234,8 +253,10 @@ function hackedButton(s) {
 function gist(s, todo) {
   const reds = todo.filter((i) => i.light === "red" && !i.fixed).length;
   const yellows = todo.filter((i) => i.light === "yellow" && !i.fixed).length;
-  if (reds === 1) return "One thing needs you now.";
-  if (reds) return `${plural(reds, "thing needs", "things need")} you now.`;
+  // Every lit row is counted, so the headline and the list under it never disagree.
+  const more = yellows ? `, and ${yellows} more ${yellows === 1 ? "is" : "are"} worth a look` : "";
+  if (reds === 1) return `One thing needs you now${more}.`;
+  if (reds) return `${plural(reds, "thing needs", "things need")} you now${more}.`;
   if (yellows && !s.items.length && s.reasons.length) return s.reasons[0];
   if (yellows) return `${plural(yellows, "thing is", "things are")} worth a look.`;
   return "Your computer looks fine. Nothing needs you right now.";
@@ -256,8 +277,31 @@ function todoOf(s, from = "home") {
   ];
 }
 
+/**
+ * What threat sharing sends, in plain words, opened from Home's first-run line and from Settings. Kept in step
+ * with engine/telemetry.mjs (the report) and engine/herd-client.mjs (the herd outbox).
+ */
+function sharingDetail(s, from) {
+  return { key: "sharing", light: "note", from, eyebrow: "Threat sharing", title: "What Breakwater shares",
+    whatLabel: "What's shared",
+    what: [
+      "When Breakwater finds something harmful, it sends Hard Keel details about the threat, not about you. Those details help warn everyone who runs Breakwater.",
+      "Counts are sent as rough ranges, such as \u201c2 to 5\u201d, never an exact number, so a count can't point to one home.",
+      "Which checks found something, with a range for how often. The kinds and makers of devices on your home network, also as ranges. This computer's score as a band of ten, such as 70 to 79, how many Defender protections are off, Breakwater's version, and that the computer runs Windows.",
+      "For a program Breakwater flags: its fingerprint, who made and signed it, its name and file name, what started it, whether it starts by itself, and the servers on the internet it talked to. For anything on Hard Keel's warning list that turns up here: a scrambled fingerprint of it, and whether this computer flagged it too.",
+    ],
+    fixLabel: "What isn't shared",
+    fix: [
+      "Your name, your files, what you browse or type, your habits, folder paths, device serial numbers, or the names of your devices and networks.",
+      "Each report carries a code that changes every day, so one day's reports can't be tied to the next.",
+      "Like any connection, sending a report shows Hard Keel's server this computer's internet address. Hard Keel doesn't record it or attach it to the threat data.",
+    ],
+    note: `To stop sharing, turn off Share anonymized threat data in Settings.${s.sharing.live ? "" : " This is a test copy, so nothing is sent yet."}` };
+}
+
 function home(s) {
   const todo = todoOf(s);
+  const early = todo.filter((r) => !String(r.key).startsWith("reason|"));
   const light = s.finishedAt ? lightOf(todo) : s.light;
   const rank = { red: 0, yellow: 1, green: 2 };
   const ll = [...(s.listening?.live || [])].sort((a, b) => (rank[a.light] ?? 3) - (rank[b.light] ?? 3));
@@ -270,10 +314,8 @@ function home(s) {
   const netFix = n?.read ? n.devices.reduce((k, d) => k + d.findings.length, 0) + n.general.length : 0;
 
   const share = !s.sharing.firstRunSeen ? el("div", { class: "strip" },
-    el("span", { text: "Breakwater shares anonymous threat data with Hard Keel, never anything that points to you." }),
-    el("button", { class: "link", text: "What's shared", onclick: () => open({ key: "sharing", light: "note", from: "home", title: "What Breakwater shares",
-      what: "Which checks found something, counted in rough ranges. What kinds and makers of devices are on home networks. For a program Breakwater flags: its fingerprint, who signed it, what it calls itself, what started it, whether it starts itself, and the servers on the internet it talked to. When something on Hard Keel's shared warning list turns up here, a scrambled fingerprint of it and whether this computer flagged it too. These are the attacker's details, and they help protect everyone who runs Breakwater.",
-      fix: `Never shared: your name, your address on the internet, your files, what you browse or type, your habits, device serial numbers or network names. You can turn sharing off in Settings.${s.sharing.live ? "" : " This is a test copy, so nothing is sent yet."}` }) }),
+    el("span", { text: "Breakwater shares anonymized threat data with Hard Keel: details about threats it finds, not about you." }),
+    el("button", { class: "link", text: "What's shared", onclick: () => open(sharingDetail(s, "home")) }),
     el("button", { class: "btn small", text: "Got it", onclick: () => bw.sharing({ firstRunSeen: true }) })) : null;
 
   const raised = s.recovery?.raised ? el("div", { class: "strip alarm" },
@@ -290,8 +332,17 @@ function home(s) {
     el("div", { class: `status ${light}` }, ring(light),
       el("div", { class: "words" }, el("div", { class: "t", text: s.finishedAt || s.running ? gist(s, todo) : "Breakwater hasn't scanned this computer yet." }), el("div", { class: "when", text: whenLine(s) })),
       heroActs(s, todo)),
-    el("p", { class: "label", text: todo.length ? "What to do" : "All clear" }),
-    pane("home", todo, rowOf, { empty: "Nothing needs you. Breakwater keeps watch from the tray." }),
+    ...(s.finishedAt ? [
+      el("p", { class: "label", text: todo.length ? "What to do" : "All clear" }),
+      pane("home", todo, rowOf, { empty: "Nothing needs you. Breakwater keeps watch from the tray." }),
+    ] : [
+      // Before the first scan the headline already says so: the one thing to do is the scan button above.
+      el("p", { class: "label", text: "What to do" }),
+      el("p", { class: "para", text: s.running ? "Breakwater is scanning this computer. What it finds shows here when it's done."
+        : "Press Scan this computer to start Breakwater's first scan. It takes a minute or two." }),
+      // The listening watch runs before any scan, so what it finds still lists here.
+      early.length ? pane("home", early, rowOf) : el("div", { class: "spacer" }),
+    ]),
     el("div", { class: "tiles" },
       tile("Your grade", g ? `${g.grade}. ${SHORT[g.grade]}` : "Ready after the first scan", () => goResults("pc"), g ? { yellow: "amber", red: "red" }[TONE[g.grade]] : ""),
       tile("Watching now", ll.length ? `${ll[0].about?.name || ll[0].label} is using your ${ll[0].kind}${ll.length > 1 ? ` and ${ll.length - 1} more` : ""}` : "Nothing is using your mic or camera", () => go("watching"),
@@ -381,15 +432,16 @@ function updateLine(s) {
 }
 
 function settings(s) {
-  const box = (id, label, help, checked, onchange) => el("div", { class: "set" },
+  const box = (id, label, help, checked, onchange, more) => el("div", { class: "set" },
     el("input", { type: "checkbox", id, checked, onchange }),
-    el("div", {}, el("label", { for: id, text: label }), el("div", { class: "help", text: help })));
+    el("div", {}, el("label", { for: id, text: label }), el("div", { class: "help", text: help }), more || null));
   return el("div", { class: "page" }, head("Settings", "How Breakwater runs", null),
     el("div", { class: "sets" },
       ...SETTINGS.filter(([name]) => name !== "factoryPasswords" || s.settings.homeNetwork).map(([name, label, help]) => box(`set-${name}`, label, help, s.settings[name], (e) => bw.set(name, e.target.checked))),
-      box("set-share", "Share anonymous threat data with Hard Keel",
-        s.sharing.live ? "The attacker's details, never anything that points to you." : "The attacker's details, never anything that points to you. Test copy: nothing is sent yet.",
-        s.sharing.share, (e) => bw.sharing({ share: e.target.checked }))),
+      box("set-share", "Share anonymized threat data with Hard Keel",
+        `Details about the threats Breakwater finds, not about you. Hard Keel doesn't record your internet address.${s.sharing.live ? "" : " Test copy: nothing is sent yet."}`,
+        s.sharing.share, (e) => bw.sharing({ share: e.target.checked }),
+        el("button", { class: "link", text: "What's shared", onclick: () => open(sharingDetail(s, "settings")) }))),
     updateLine(s),
     s.habits?.off?.length ? el("div", { class: "offtips" }, el("span", { class: "note", text: `You turned off ${s.habits.off.length === 1 ? "one tip" : `${s.habits.off.length} tips`}.` }),
       el("button", { class: "btn small quiet", text: s.habits.off.length === 1 ? "Bring it back" : "Bring them back", onclick: () => bw.journal("habits", { back: "all" }) })) : null,
@@ -462,8 +514,9 @@ function networkTab(s) {
       el("p", { class: "para", text: "Only do this on a network that's yours, like your home Wi-Fi." }),
       el("div", { class: "acts" }, el("button", { class: "btn small primary", text: "This is my network: include it in scans", onclick: () => bw.set("homeNetwork", true) }))),
     el("div", { class: "spacer" })];
-  if (!n.read) return [el("p", { class: "note", text: s.running ? "Breakwater is looking at your network as part of this scan. It takes a few minutes."
-    : "Breakwater looks at your network in your next scan. Press Scan this computer on Home when you're ready." }), el("div", { class: "spacer" })];
+  if (!n.read) return [s.running ? el("p", { class: "note", text: "Breakwater is looking at your network as part of this scan. It takes a few minutes." })
+    : el("div", { class: "row" }, el("p", { class: "note", text: "Breakwater looks at your network in your next scan." }), el("button", { class: "btn small primary", text: "Scan this computer", onclick: startScan })),
+    el("div", { class: "spacer" })];
   const weak = n.devices.filter((d) => d.findings.some((f) => f.ruleId === "net-default-login")).length;
   const logins = el("div", { class: "how" },
     el("p", { class: "label", text: "Factory passwords" }),
@@ -501,13 +554,20 @@ function gradeWords(c) {
   return `${GRADE_WORD[o.grade]} ${PART_NAME[worst[0]]} ${worst[0] === "habits" ? "pull" : "pulls"} it down most.`;
 }
 
-/** One line under the tabs: what pulls this part's grade down, by name. */
-function partWhy(p) {
+/**
+ * One line under the tabs: what pulls this part's grade down, by name. listed, for a tab whose list isn't
+ * just the grade's own items, gives the list's real counts, so the line and the page numbers agree.
+ */
+function partWhy(p, listed) {
   if (!p?.checked) return null;
   const items = p.items || [];
   if (!items.length || p.grade === "A") return null; // the list already says so
-  if (items.length === 1) return `The one thing below pulls this ${p.grade} down.`;
   const top = items.slice(0, 2).map((x) => x.title.replace(/[.]$/, ""));
+  if (listed) {
+    const pull = items.length === 1 ? `${top[0]} pulls this ${p.grade} down.` : `Pulling this ${p.grade} down most: ${top.join("; ")}.`;
+    return `${pull} ${listed.fix ? `${plural(listed.fix, "thing", "things")} to fix below` : "Nothing else to fix"}${listed.fyi ? `, then ${listed.fyi} good to know` : ""}.`;
+  }
+  if (items.length === 1) return `The one thing below pulls this ${p.grade} down.`;
   const rest = items.length - top.length;
   return `Pulling this ${p.grade} down: ${top.join("; ")}${rest ? `; and ${plural(rest, "smaller thing", "smaller things")}` : ""}.`;
 }
@@ -543,25 +603,33 @@ function fixDetail(part, fix, s) {
 
 const RTABS = [["pc", "This PC"], ["network", "Home network"], ["habits", "Habits and passwords"]];
 
-/** This PC: everything Breakwater found on the computer, Defender included, worst first. */
+/**
+ * This PC: what Breakwater found on the computer, Defender included. Things to fix come first, worst first,
+ * then the good-to-know notes. A Defender with every protection on goes under Looking good instead.
+ */
 function pcRows(s) {
   const mine = [...s.report.now, ...s.report.soon, ...s.report.fyi].filter((i) => !i.net);
-  const rows = mine.map((i) => fromItem({ ...i, light: i.light || "note" }, "results"));
+  const toFix = (i) => i.light === "red" || i.light === "yellow" || /^(exposed|hardening)$/.test(tierOfItem(i) || "");
   const d = defenderRow(s);
-  return worstFirst([...(d ? [d] : []), ...readFail(s), ...rows]);
+  const fix = worstFirst([...(d && d.light !== "green" ? [d] : []), ...readFail(s), ...mine.filter(toFix).map((i) => fromItem({ ...i, light: i.light || "note" }, "results"))]);
+  const fyi = mine.filter((i) => !toFix(i)).map((i) => fromItem({ ...i, light: i.light || "note" }, "results"));
+  return { fix, fyi, fine: d && d.light === "green" ? [d] : [] };
 }
+
+/** The checkup button says how many questions it asks. */
+const answerLabel = (s) => { const n = questionsFor(s, true).length || PERSON.length; return n === 1 ? "Answer 1 question" : `Answer ${n} questions`; };
 
 function habitsTab(s) {
   const p = s.card.parts.habits;
   if (!p.checked) return [el("div", { class: "how" },
     el("p", { class: "label", text: "Not graded yet" }),
     el("p", { class: "para", text: "Four quick questions about email, passwords, backups and your phone. Your answers stay on this computer." }),
-    el("div", { class: "acts" }, el("button", { class: "btn small primary", text: "Answer them", onclick: askOnly }))), el("div", { class: "spacer" })];
+    el("div", { class: "acts" }, el("button", { class: "btn small primary", text: answerLabel(s), onclick: askOnly }))), el("div", { class: "spacer" })];
   const rows = [...p.items].sort((a, b) => b.gain - a.gain).map((x) => ({ ...fixDetail("Habits and passwords", x, s), light: x.gain >= 9 ? "yellow" : "note", sub: firstSentence(x.why || s.audit?.steps.find((st) => st.id === x.id)?.says || "") || "Raises your grade" }));
   return [
     pane("habits", rows, rowOf, { empty: "Good habits all round. Nothing to work on." }),
     el("div", { class: "row" }, el("span", { class: "note", text: p.answered ? "Your answers count toward this grade." : "Answer the four questions to finish this grade." }),
-      el("button", { class: `btn small${p.answered ? " quiet" : " primary"}`, text: p.answered ? "Change my answers" : "Answer them", onclick: askOnly }))];
+      el("button", { class: `btn small${p.answered ? " quiet" : " primary"}`, text: p.answered ? "Change my answers" : answerLabel(s), onclick: askOnly }))];
 }
 
 /** A collapsed list from the foot of Results, opened as its own short page. */
@@ -571,7 +639,8 @@ function listDetail(key, title, eyebrow, rows, what) {
 
 function results(s) {
   const c = s.card;
-  if (!c || !s.finishedAt) return el("div", { class: "page" }, head("Results", "Nothing to show yet", "Your results appear after Breakwater's first scan. Press Scan this computer on Home."), el("div", { class: "spacer" }));
+  if (!c || !s.finishedAt) return el("div", { class: "page" }, head("Results", "Nothing to show yet", s.running ? "Breakwater is scanning. Your results appear here when it's done." : "Your results appear after Breakwater's first scan."),
+    s.running ? scanProgress(s) : el("div", { class: "acts" }, el("button", { class: "btn primary", text: "Scan this computer", onclick: startScan })), el("div", { class: "spacer" }));
   const o = c.overall;
   const tab = RTABS.some(([id]) => id === state.rtab) ? state.rtab : "pc";
   const letter = (id) => (c.parts[id].checked ? c.parts[id].grade : "–");
@@ -580,12 +649,14 @@ function results(s) {
     onclick: () => { state.rtab = id; draw(); } }, name, el("b", { class: "tg", text: letter(id) }))));
 
   const changes = [...(s.changes?.alerts || []).map((a) => ({ ...fromChange(a), from: "results" })), ...(s.changes?.fixed || []).map((t) => ({ key: `fixed|${t}`, light: "green", title: `Fixed: ${t}`, sub: "Gone since the last scan.", from: "results" }))];
-  const good = s.good.map((t, i) => ({ key: `good|${i}`, light: "green", title: firstSentence(t), sub: t, what: t, from: "results" }));
+  const pc = pcRows(s);
+  const good = [...pc.fine, ...s.good.map((t, i) => ({ key: `good|${i}`, light: "green", title: firstSentence(t), sub: t, what: t, from: "results" }))];
   const skipped = s.skipped.filter((k) => k?.target || k?.reason).map((k, i) => ({ key: `skip|${i}`, light: "note", title: k.target || "Part of the scan", sub: k.reason || "",
     what: k.reason ? `Breakwater couldn't check this: ${k.reason}.` : "Breakwater couldn't check this part this time. It tries again in the next scan.", from: "results" }));
   const more = (label, n, d) => el("button", { class: "more", disabled: !n, onclick: () => open(d) }, label, el("span", { text: String(n) }));
 
-  const body = tab === "pc" ? [pane("pc", pcRows(s), rowOf, { empty: "Nothing on this computer needs you." })]
+  const why = partWhy(c.parts[tab], tab === "pc" ? { fix: pc.fix.length, fyi: pc.fyi.length } : null);
+  const body = tab === "pc" ? [pane("pc", [...pc.fix, ...pc.fyi], rowOf, { empty: "Nothing on this computer needs you." })]
     : tab === "network" ? networkTab(s) : habitsTab(s);
   return el("div", { class: "page" },
     el("div", { class: `gradeline ${TONE[o.grade]}` },
@@ -593,7 +664,7 @@ function results(s) {
       el("div", { class: "words" }, el("p", { class: "eyebrow", text: "Results · your grade" }), el("p", { class: "t", text: gradeWords(c) }),
         el("p", { class: "when", text: o.cap ? "Held at C until the most serious problem is fixed." : whenLine(s) }))),
     tabs,
-    partWhy(c.parts[tab]) ? el("p", { class: "whyline", text: partWhy(c.parts[tab]) }) : null,
+    why ? el("p", { class: "whyline", text: why }) : null,
     state.said ? el("p", { class: "said", text: state.said }) : null,
     ...body,
     el("div", { class: "rfoot" },
@@ -614,11 +685,16 @@ function recovery(s) {
     : "Take it one step at a time. You can stop and come back: Breakwater remembers where you are. Nothing here leaves this computer.";
   const rows = part.steps.map((x, k) => ({ key: x.id, step: x.id, title: x.title, goPage: x.page, eyebrow: `${part.title} · Step ${k + 1} of ${part.steps.length}`, mine: x.mine, light: r.done[x.id] ? "green" : "note", sub: r.done[x.id] ? "Done" : firstSentence(x.how),
     what: null, fix: x.how, acts: x.act ? [x.act] : [], from: "recovery" }));
-  const tick = (x) => el("button", { class: "rowi tickrow", onclick: () => open(x) },
+  // A step that names a button carries it on its own row, so the row never points at something that isn't there.
+  const rowAct = (x) => (x.acts[0] && ACTS[x.acts[0]] && !r.done[x.step] ? el("span", { class: "btn small rowact", role: "button", tabindex: 0, text: state.busy === x.acts[0] ? "Opening…" : ACTS[x.acts[0]],
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); e.currentTarget.click(); } },
+    onclick: async (e) => { e.stopPropagation(); state.busy = x.acts[0]; draw(); await bw.act(x.acts[0], x.key).catch(() => null); state.busy = null; draw(); } }) : null);
+  const tick = (x) => { const act = rowAct(x); return el("button", { class: `rowi tickrow${act ? " withact" : ""}`, onclick: () => open(x) },
     el("span", { class: `tick${r.done[x.step] ? " on" : ""}`, role: "checkbox", "aria-checked": r.done[x.step] ? "true" : "false", tabindex: 0,
       onclick: async (e) => { e.stopPropagation(); await bw.journal("recovery", { id: x.step, done: !r.done[x.step] }); draw(); } }),
     el("span", { class: "rt" }, el("b", { text: x.title }), el("small", { text: x.sub })),
-    x.mine ? el("span", { class: "chev", text: "×", title: "Remove from your list", onclick: async (e) => { e.stopPropagation(); await bw.journal("recovery", { remove: x.step }); draw(); } }) : el("span", { class: "chev", text: "›" }));
+    act,
+    x.mine ? el("span", { class: "chev", text: "×", title: "Remove from your list", onclick: async (e) => { e.stopPropagation(); await bw.journal("recovery", { remove: x.step }); draw(); } }) : el("span", { class: "chev", text: "›" })); };
   const input = el("input", { class: "site", placeholder: "Add a site or account to your list", maxlength: 60 });
   const add = async () => { if (input.value.trim()) { await bw.journal("recovery", { add: input.value }); draw(); } };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
@@ -716,7 +792,8 @@ function scanPage(s) {
   const todo = todoOf(s, "scan").filter((i) => !i.fixed && (i.light === "red" || i.light === "yellow"));
   const reds = todo.filter((i) => i.light === "red").length;
   const light = lightOf(todo);
-  const words = s.error ? s.error : reds ? `${plural(reds, "thing needs", "things need")} you now.` : todo.length ? `${plural(todo.length, "thing is", "things are")} worth fixing. Nothing urgent.` : "Nothing needs you. Your computer looks good.";
+  const yellows = todo.length - reds;
+  const words = s.error ? s.error : reds ? `${plural(reds, "thing needs", "things need")} you now${yellows ? `, and ${yellows} more ${yellows === 1 ? "is" : "are"} worth fixing` : ""}.` : todo.length ? `${plural(todo.length, "thing is", "things are")} worth fixing. Nothing urgent.` : "Nothing needs you. Your computer looks good.";
   return el("div", { class: "page" },
     head("Scan finished", words, todo.length ? "Start with the first one. Each fix has a button that opens the right page in Windows, and some Breakwater can make for you." : null),
     el("div", { class: `status ${light}` }, ring(light),

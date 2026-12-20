@@ -1,7 +1,7 @@
 {
   "name": "hardkeel-breakwater",
   "productName": "Breakwater",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "Breakwater by Hard Keel: a plain-English privacy and security check for this computer and your home network.",
   "homepage": "https://breakwater.hardkeel.com",

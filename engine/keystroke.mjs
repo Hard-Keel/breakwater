@@ -78,6 +78,21 @@ export function capabilities(imports) {
 }
 
 const baseName = (p) => String(p || "").split(/[\\/]/).pop();
+
+/**
+ * A program or task name as a person should read it. Windows and installers often glue an id onto the end
+ * of a scheduled task's or startup entry's name: a run of digits, a {GUID} or an account SID. So
+ * "provjobd.exe3007746899" reads "provjobd.exe". The full name stays where it's needed to find the entry.
+ */
+export function cleanName(name) {
+  const n = String(name ?? "").trim();
+  const id = String.raw`(?:\{[0-9a-f-]{8,}\}|S-1-[0-9-]{5,})`;
+  const glued = n.match(new RegExp(String.raw`^(.+?\.(?:exe|dll|bat|cmd|vbs|js|ps1|scr|com))[ _-]?(?:\d{4,}|${id})$`, "i"));
+  if (glued) return glued[1];
+  const tail = n.replace(new RegExp(String.raw`[ _-]?${id}$`, "i"), "").replace(/(?<=[a-z])\d{8,}$/i, "").trim();
+  return tail || n;
+}
+
 const R = {
   keyreader: { ruleId: "bw-watch-keyreader", algorithm: "Listening watch", risk: "exposed", severity: "critical", waysIn: ["spyware"],
     fix: "An unsigned program that can read what you type is sending data over the internet. That is how keyloggers work. If you don't know it, open Task Manager, right-click it, choose End task, then run a full scan: Windows Security > Virus & threat protection > Scan options > Microsoft Defender Offline scan. Afterwards, change your important passwords from another device, starting with your email." },

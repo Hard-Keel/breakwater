@@ -3,6 +3,7 @@
 // Keyloggers and spy programs: known names, and programs that start with Windows from a user folder
 // without a valid signature. Pure, fed by the startup list the Windows read collects.
 // Breakwater can't see every kind of keylogger, and the wording never says it can.
+import { cleanName } from "./keystroke.mjs";
 
 const arr = (x) => (Array.isArray(x) ? x : x == null ? [] : [x]);
 const matchAny = (text, patterns) => patterns.some((p) => new RegExp(p, "i").test(String(text || "")));
@@ -47,9 +48,12 @@ export function spywareFindings(facts, threats) {
   for (const s of startup) {
     if (flagged.has(s) || !s.signature) continue;
     const label = s.name || baseName(s.path) || "unnamed";
-    if (s.signature === "HashMismatch") findings.push(make(R.tampered, { target: label, title: `A program that starts with Windows has been altered: ${label}`, path: s.path || undefined }));
+    // The title shows the clean name; when Windows glued an id on, the fix gives the full name to look for.
+    const shown = cleanName(label) || label;
+    const where = shown !== label && s.source === "task" ? ` In Task Scheduler the task's full name is ${label}.` : "";
+    if (s.signature === "HashMismatch") findings.push(make(R.tampered, { target: label, title: `A program that starts with Windows has been altered: ${shown}`, path: s.path || undefined, ...(where ? { fix: R.tampered.fix + where } : {}) }));
     else if (UNSIGNED.has(s.signature) && USER_WRITABLE.test(s.path || ""))
-      findings.push(make(R.unsigned, { target: label, title: `An unsigned program in a user folder starts with Windows: ${label}`, path: s.path || undefined }));
+      findings.push(make(R.unsigned, { target: label, title: `An unsigned program in a user folder starts with Windows: ${shown}`, path: s.path || undefined, ...(where ? { fix: R.unsigned.fix + where } : {}) }));
   }
 
   if (checked.length && !findings.length)
